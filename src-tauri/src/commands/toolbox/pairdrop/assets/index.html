@@ -562,13 +562,45 @@ function renderMessages(){
   box.scrollTop = box.scrollHeight;
 }
 
-function copyMsgText(btn){
+/**
+ * 复制到剪贴板。手机是通过 http://<局域网IP>:port 打开这个页面的 —— **非安全上下文**,
+ * `navigator.clipboard` 整个是 undefined(Safari 上取 .writeText 直接抛 TypeError,
+ * 连失败回调都进不去,按钮看起来毫无反应)。所以必须降级到 execCommand。
+ */
+async function copyText(text){
+  if (!text) return false;
+  // isSecureContext 为真才有 clipboard API：localhost / https 访问时走这条
+  if (window.isSecureContext && navigator.clipboard){
+    try { await navigator.clipboard.writeText(text); return true; } catch(e){ /* 继续降级 */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', ''); // 防止 iOS 弹出软键盘
+  ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;';
+  document.body.appendChild(ta);
+  if (/ipad|iphone|ipod/i.test(navigator.userAgent)){
+    // iOS Safari 不认 textarea.select()，必须用 Range 选中再配 setSelectionRange
+    ta.contentEditable = 'true';
+    const range = document.createRange();
+    range.selectNodeContents(ta);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    ta.setSelectionRange(0, text.length);
+  } else {
+    ta.select();
+  }
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch(e){ ok = false; }
+  ta.remove();
+  return ok;
+}
+
+async function copyMsgText(btn){
   const body = btn.closest('.msg').querySelector('.msg-body');
   const text = body ? body.textContent : '';
-  navigator.clipboard.writeText(text).then(
-    () => toast('已复制', 'success'),
-    () => toast('复制失败', 'error')
-  );
+  const ok = await copyText(text);
+  toast(ok ? '已复制' : '复制失败，请长按选中文本手动复制', ok ? 'success' : 'error');
 }
 function sendText(){
   const input = $('text-input');
@@ -709,7 +741,8 @@ function showUrlsModal(urls){
     `;
     urlsBox.appendChild(card);
     card.querySelector('.url-copy').addEventListener('click', async ()=>{
-      try { await navigator.clipboard.writeText(u.url); toast('已复制', 'success'); } catch(e){ toast('复制失败', 'error'); }
+      const ok = await copyText(u.url);
+      toast(ok ? '已复制' : '复制失败，请长按选中地址手动复制', ok ? 'success' : 'error');
     });
   }
   mask.addEventListener('click', (e)=>{ if (e.target === mask) mask.remove(); });
