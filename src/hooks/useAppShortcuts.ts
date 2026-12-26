@@ -151,16 +151,8 @@ async function handleGlobalAction(actionId: string) {
       if (visible && !minimized) {
         await win.hide();
       } else {
-        // 显示窗口前，清理可能残留的弹窗状态
-        const store = useUiStore.getState();
-        if (store.popupAutoHideWindow) {
-          store.setPopupAutoHideWindow(false);
-          store.setPopupCursorPosition(null);
-          await restoreWindowState();
-        }
-        await win.show();
-        await win.unminimize();
-        await win.setFocus();
+        // 显示窗口前，清理可能残留的弹窗状态；同时兜底窗口跑出屏幕/尺寸异常
+        await recoverMainWindow();
       }
     } catch (err) {
       console.error("切换窗口失败:", err);
@@ -338,6 +330,64 @@ export async function restoreWindowState() {
     console.error("恢复窗口状态失败:", err);
   } finally {
     _savedWindowState = null;
+  }
+}
+
+/**
+ * 用户明确要求唤起主窗口（托盘「显示主窗口」/ Dock / Spotlight 重新打开）时的自愈。
+ *
+ * 「菜单栏显示应用在运行，却怎么点都找不到窗口」有三种已知成因，这里一并兜住：
+ * 1. 快捷弹窗（剪贴板 / 快捷键速查）模式的残留：窗口被缩成 540x500 摆在光标处，
+ *    且主界面被 display:none 隐藏 —— 弹窗没走正常关闭路径时状态不会还原；
+ * 2. 窗口被拖/移到屏幕之外（外接显示器拔掉后最常见；无边框窗口没有系统标题栏可救）；
+ * 3. 窗口尺寸异常小于最小尺寸。
+ */
+export async function recoverMainWindow() {
+  const win = getCurrentWindow();
+  const store = useUiStore.getState();
+
+  try {
+    if (store.popupAutoHideWindow || store.showClipboardQuickAccess || store.showShortcutQuickLookup) {
+      store.setPopupAutoHideWindow(false);
+      store.setPopupCursorPosition(null);
+      if (store.showClipboardQuickAccess) store.toggleClipboardQuickAccess();
+      if (store.showShortcutQuickLookup) store.toggleShortcutQuickLookup();
+      await restoreWindowState();
+    }
+
+    const { LogicalSize } = await import("@tauri-apps/api/dpi");
+    const { availableMonitors } = await import("@tauri-apps/api/window");
+    const scale = await win.scaleFactor();
+
+    let size = await win.outerSize();
+    if (size.width < 900 * scale || size.height < 600 * scale) {
+      await win.setSize(new LogicalSize(1280, 800));
+      size = await win.outerSize();
+    }
+
+    const pos = await win.outerPosition();
+    const monitors = await availableMonitors();
+    if (monitors.length > 0) {
+      // 取顶部标题区中点：这是用户抓取/拖动窗口的位置，它不在任何屏幕内就等于「找不到」
+      const probeX = pos.x + size.width / 2;
+      const probeY = pos.y + 12 * scale;
+      const onScreen = monitors.some(
+        (m) =>
+          probeX >= m.position.x &&
+          probeX < m.position.x + m.size.width &&
+          probeY >= m.position.y &&
+          probeY < m.position.y + m.size.height
+      );
+      if (!onScreen) {
+        await win.center();
+      }
+    }
+
+    await win.show();
+    await win.unminimize();
+    await win.setFocus();
+  } catch (err) {
+    console.error("恢复主窗口失败:", err);
   }
 }
 

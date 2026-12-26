@@ -16,7 +16,7 @@ pub mod path_guard;
 pub mod process_guard;
 mod storage;
 
-use tauri::{Manager, RunEvent};
+use tauri::RunEvent;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -26,11 +26,7 @@ pub fn run() {
         // 单实例插件：防止重复打开应用。
         // 开发模式和正式版使用不同的标识符，可以并行运行。
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            app_setup::focus_main_window(app);
             // 右键菜单在应用已运行时触发：参数交给已有实例，不起第二个进程
             app_setup::handle_add_project_args(app, &args);
         }))

@@ -23,7 +23,7 @@ import { useNotificationsStore } from "@/stores/notificationsStore";
 import { useProjectsStore } from "@/stores/projectsStore";
 import { useSettingsStore, type Theme } from "@/stores/settingsStore";
 import { useUiStore } from "@/stores/uiStore";
-import { useAppShortcuts } from "@/hooks/useAppShortcuts";
+import { useAppShortcuts, recoverMainWindow } from "@/hooks/useAppShortcuts";
 import type { Project, Notification, AppShortcutBinding, AiProviderConfig } from "@/types";
 import type { ToolType } from "@/types/toolbox";
 
@@ -194,6 +194,15 @@ function AppContent() {
   useEffect(() => {
     const unlisten = listen<string>("navigate-to-tool", (event) => {
       useUiStore.getState().navigateToTool(event.payload as ToolType);
+    });
+    return () => { unlisten.then((fn) => fn()); };
+  }, []);
+
+  // 主窗口被明确唤起时（托盘 / Dock / Spotlight / 再次启动）自愈：清理弹窗残留状态、
+  // 把跑到屏幕外或被缩小的窗口拉回可见区域。
+  useEffect(() => {
+    const unlisten = listen("main-window-recover", () => {
+      void recoverMainWindow();
     });
     return () => { unlisten.then((fn) => fn()); };
   }, []);

@@ -369,6 +369,9 @@ pub fn focus_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+    // 窗口是否在屏幕内、是否卡在弹窗残留状态，只有前端能拿到完整上下文（弹窗状态在 store 里），
+    // 交给前端自愈。
+    let _ = app.emit("main-window-recover", ());
 }
 
 /// 托盘「打开日志目录」：在系统文件管理器中打开日志所在文件夹。
