@@ -9,7 +9,7 @@ import { EditorContextMenu } from "./EditorContextMenu";
 import { TerminalContextMenu } from "./TerminalContextMenu";
 import { useEditorsStore } from "@/stores/editorsStore";
 import { getEditorForProject, getEditorConfigForProject, getEditorIcon } from "@/utils/editor";
-import { showToast } from "@/components/ui";
+import { showToast, Tip } from "@/components/ui";
 import { errMsg } from "@/utils/errMsg";
 
 interface ProjectCardProps {
@@ -257,22 +257,66 @@ export const ProjectCard = memo(function ProjectCard({ project, onUpdate, onShow
         </div>
 
         <div className="re-card-footer">
-          <span
-            className="re-status"
-            title={
-              gitState === "error"
-                ? "读取 Git 状态失败：可能未安装 git、目录不可访问，或不是 Git 仓库"
-                : undefined
+          {(() => {
+            if (gitState === "loading") {
+              return <span className="re-status">读取中…</span>;
             }
-          >
-            {gitState === "loading"
-              ? "读取中…"
-              : gitState === "error"
-                ? "状态未知"
-                : gitStatus?.isClean === false
-                  ? "有修改"
-                  : "无修改"}
-          </span>
+            if (gitState === "error" || !gitStatus) {
+              return (
+                <Tip label="读取 Git 状态失败" hint="可能未安装 git、目录不可访问或不是 Git 仓库">
+                  <span className="re-status">状态未知</span>
+                </Tip>
+              );
+            }
+            const uncommitted =
+              gitStatus.staged.length +
+              gitStatus.unstaged.length +
+              gitStatus.untracked.length +
+              gitStatus.conflicted.length;
+            const ahead = gitStatus.ahead || 0;
+            const behind = gitStatus.behind || 0;
+
+            return (
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                {gitStatus.conflicted.length > 0 ? (
+                  <Tip label={`${gitStatus.conflicted.length} 个冲突文件`} hint="打开项目详情可在侧边栏逐一解决冲突">
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300">
+                      ! {gitStatus.conflicted.length} 冲突
+                    </span>
+                  </Tip>
+                ) : uncommitted > 0 ? (
+                  <Tip
+                    label={`${uncommitted} 个未提交改动`}
+                    hint={`已暂存 ${gitStatus.staged.length} · 未暂存 ${gitStatus.unstaged.length} · 新文件 ${gitStatus.untracked.length}`}
+                  >
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300">
+                      ● {uncommitted} 未提交
+                    </span>
+                  </Tip>
+                ) : (
+                  <Tip label="工作区干净" hint="当前没有未提交的本地改动">
+                    <span className="re-status">✓ 干净</span>
+                  </Tip>
+                )}
+
+                {ahead > 0 && (
+                  <Tip label={`${ahead} 条提交待推送`} hint="本地已有新提交尚未推送到远程">
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-300 font-mono">
+                      ↑{ahead}
+                    </span>
+                  </Tip>
+                )}
+
+                {behind > 0 && (
+                  <Tip label={`${behind} 条提交待拉取`} hint="远程仓库有更新尚未拉取到本地">
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-300 font-mono">
+                      ↓{behind}
+                    </span>
+                  </Tip>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="re-card-actions">
             <button

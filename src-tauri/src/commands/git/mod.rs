@@ -28,6 +28,7 @@ pub use status::*;
 pub(super) const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Debug, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct GitStatus {
     pub branch: String,
     pub is_clean: bool,
@@ -80,6 +81,7 @@ pub struct ConflictFileContent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct CommitInfo {
     pub hash: String,
     pub short_hash: String,
@@ -127,6 +129,7 @@ pub struct StashEntry {
 }
 
 #[derive(Debug, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct BranchInfo {
     pub name: String,
     pub is_current: bool,
@@ -135,6 +138,7 @@ pub struct BranchInfo {
 }
 
 #[derive(Debug, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteInfo {
     pub name: String,
     pub url: String,

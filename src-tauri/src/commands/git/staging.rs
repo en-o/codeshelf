@@ -190,6 +190,36 @@ pub async fn git_cherry_pick(path: String, commit_hash: String) -> AppResult<Str
     run_git_command(&path, &["cherry-pick", &commit_hash])
 }
 
+/// 将当前分支回滚/重置到指定提交（对应 IDEA 的 Reset Current Branch to Here）。
+/// `mode` 仅允许 `soft` / `mixed` / `hard`：
+/// - `soft`：回退指针，改动保留在暂存区；
+/// - `mixed`：回退指针，改动保留在工作区（未暂存）；
+/// - `hard`：回退指针并丢弃之后所有提交与本地改动。
+#[tauri::command]
+#[specta::specta]
+pub async fn git_reset_to_commit(
+    path: String,
+    commit_hash: String,
+    mode: String,
+) -> AppResult<String> {
+    let hash = commit_hash.trim();
+    if hash.is_empty() {
+        return Err(crate::error::AppError::from("目标提交哈希不能为空".to_string()));
+    }
+    let flag = match mode.as_str() {
+        "soft" => "--soft",
+        "mixed" => "--mixed",
+        "hard" => "--hard",
+        _ => {
+            return Err(crate::error::AppError::from(format!(
+                "不支持的回滚模式: {}（仅支持 soft / mixed / hard）",
+                mode
+            )));
+        }
+    };
+    run_git_command(&path, &["reset", flag, hash])
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn git_commit(path: String, message: String) -> AppResult<String> {

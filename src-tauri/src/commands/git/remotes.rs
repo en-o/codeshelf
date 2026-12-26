@@ -103,6 +103,7 @@ pub async fn git_push(
     remote: String,
     branch: String,
     force: bool,
+    push_tags: Option<bool>,
 ) -> AppResult<String> {
     // 若该本地分支尚未配置 upstream，首次推送自动带 `-u`，
     // 这样推送完成后界面即可立即显示 ahead/behind；
@@ -116,10 +117,13 @@ pub async fn git_push(
     if !has_upstream {
         args.push("-u".to_string());
     }
+    if push_tags.unwrap_or(false) {
+        args.push("--follow-tags".to_string());
+    }
     args.push(remote);
     args.push(branch);
     if force {
-        args.push("--force".to_string());
+        args.push("--force-with-lease".to_string());
     }
     // 网络操作，走阻塞线程池，避免占用 tokio worker
     super::run_git_command_async(path, args).await

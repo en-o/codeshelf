@@ -126,9 +126,9 @@ async removeRemote(path: string, name: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async gitPush(path: string, remote: string, branch: string, force: boolean) : Promise<Result<string, string>> {
+async gitPush(path: string, remote: string, branch: string, force: boolean, pushTags: boolean | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("git_push", { path, remote, branch, force }) };
+    return { status: "ok", data: await TAURI_INVOKE("git_push", { path, remote, branch, force, pushTags }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -281,6 +281,21 @@ async gitRevertCommit(path: string, commitHash: string) : Promise<Result<string,
 async gitCherryPick(path: string, commitHash: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("git_cherry_pick", { path, commitHash }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 将当前分支回滚/重置到指定提交（对应 IDEA 的 Reset Current Branch to Here）。
+ * `mode` 仅允许 `soft` / `mixed` / `hard`：
+ * - `soft`：回退指针，改动保留在暂存区；
+ * - `mixed`：回退指针，改动保留在工作区（未暂存）；
+ * - `hard`：回退指针并丢弃之后所有提交与本地改动。
+ */
+async gitResetToCommit(path: string, commitHash: string, mode: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("git_reset_to_commit", { path, commitHash, mode }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3477,7 +3492,7 @@ httpJsonPath?: string }
  * 自动发送模式
  */
 export type AutoSendMode = "fixed" | "csv" | "template" | "http"
-export type BranchInfo = { name: string; is_current: boolean; is_remote: boolean; upstream: string | null }
+export type BranchInfo = { name: string; isCurrent: boolean; isRemote: boolean; upstream: string | null }
 export type CachedDashboardData = { stats: DashboardStats; heatmap_data: DailyActivity[]; recent_commits: RecentCommit[] }
 export type ChatMessage = { id: string; role: string; content: string; createdAt: string; tokens: number | null; thinking: boolean | null; thinkingContent: string | null; edited?: boolean | null; toolCalls?: JsonValue | null; toolCallId?: string | null; toolName?: string | null; toolStatus?: number | null; toolMethod?: string | null; toolUrl?: string | null; toolElapsedMs?: number | null; toolBodyBytes?: number | null; toolTruncated?: boolean | null; 
 /**
@@ -3533,7 +3548,7 @@ export type ClaudeQuickConfig = { id: string; name: string; description: string;
 export type ClipboardEntry = { id: string; content: string; contentPreview: string; timestamp: number; pinned: boolean; charCount: number; note?: string | null }
 export type ClipboardSettings = { enabled: boolean; maxItems: number; monitorIntervalMs: number }
 export type CommitFileChange = { insertions: number; deletions: number; filename: string }
-export type CommitInfo = { hash: string; short_hash: string; message: string; author: string; email: string; date: string; body?: string | null; files_changed?: number | null; insertions?: number | null; deletions?: number | null; refs?: string[] | null; parent_hashes?: string[] | null }
+export type CommitInfo = { hash: string; shortHash: string; message: string; author: string; email: string; date: string; body?: string | null; filesChanged?: number | null; insertions?: number | null; deletions?: number | null; refs?: string[] | null; parentHashes?: string[] | null }
 export type CompactionContent = { version: string; content: string; meta: CompactionMeta | null }
 /**
  * 压缩目录的索引文件 <sessionId>/compactions/index.json
@@ -3811,14 +3826,14 @@ export type ForwardStats = { ruleId: string; connections: number; bytesIn: numbe
 export type GenerateResumeFragmentRequest = { requestId: string; provider: AiProviderConfig; jobDirection: NodeJobDirection; jdKeywords: string[]; tone: NodeTone; knowledgeDocs: KnowledgeInput[]; fragment: JsonValue }
 export type GitFileDiff = { file: string; diff: string; truncated: boolean; isBinary: boolean }
 export type GitRepo = { path: string; name: string }
-export type GitStatus = { branch: string; is_clean: boolean; staged: string[]; unstaged: string[]; untracked: string[]; conflicted: string[]; ahead: number; behind: number; 
+export type GitStatus = { branch: string; isClean: boolean; staged: string[]; unstaged: string[]; untracked: string[]; conflicted: string[]; ahead: number; behind: number; 
 /**
  * `ahead`/`behind` 是相对 `@{upstream}` 算的。把 upstream 究竟是谁一起报出来，
  * 界面才能保证「统计的目标」和「push/pull 的目标」是同一个 —— 以前界面拿
  * remotes[0] 当默认远程，统计却来自 upstream，两者可以指向不同仓库。
  * 没有设置 upstream 时为 None，此时 ahead/behind 都是 0。
  */
-upstream_remote: string | null; upstream_branch: string | null }
+upstreamRemote: string | null; upstreamBranch: string | null }
 export type GlobalShortcutBinding = { id: string; keys: string }
 /**
  * HTTP 请求配置
@@ -3986,7 +4001,7 @@ export type ProxyConfig = { prefix: string; target: string }
  */
 export type QuickConfigOption = { id: string; name: string; description: string; category: string; config_key: string; config_value: JsonValue }
 export type RecentCommit = { hash: string; short_hash: string; message: string; author: string; email: string; date: string; project_name: string; project_path: string }
-export type RemoteInfo = { name: string; url: string; fetch_url: string | null; push_url: string | null }
+export type RemoteInfo = { name: string; url: string; fetchUrl: string | null; pushUrl: string | null }
 /**
  * 内网穿透规则（反向 SSH 隧道）
  */

@@ -16,6 +16,8 @@ import { useProjectGitActions } from "./useProjectGitActions";
 import { CommitHistoryPanel, type CommitSearchType } from "./git/CommitHistoryPanel";
 import { GitSidebar } from "./git/GitSidebar";
 import { GitDiffModal, type DiffTarget } from "./git/GitDiffModal";
+import { GitPushModal } from "./git/GitPushModal";
+import { GitResetModal } from "./git/GitResetModal";
 import { showToast, Tip } from "@/components/ui";
 import type { Project, GitStatus, CommitInfo, RemoteInfo } from "@/types";
 import {
@@ -91,6 +93,8 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [branchModalMode, setBranchModalMode] = useState<"switch" | "create" | null>(null);
   const [showCommitModal, setShowCommitModal] = useState(false);
+  const [showPushModal, setShowPushModal] = useState(false);
+  const [resetCommit, setResetCommit] = useState<CommitInfo | null>(null);
   const [showAddRemoteModal, setShowAddRemoteModal] = useState(false);
   const [conflictPreview, setConflictPreview] = useState<ConflictFileContent | null>(null);
   const [showEditorMenu, setShowEditorMenu] = useState<{ x: number; y: number } | null>(null);
@@ -122,7 +126,6 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
     pulling,
     pushing,
     handlePull,
-    handlePush,
     handleStageFiles,
     handleUnstageFiles,
     handleDiscardFiles,
@@ -182,6 +185,8 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
     setStashes([]);
     setCurrentRemote(null);
     setDiffTarget(null);
+    setShowPushModal(false);
+    setResetCommit(null);
     loadProjectDetails(token);
   }, [project.path, historyLimit]);
 
@@ -564,12 +569,12 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
                 </Tip>
                 <Tip
                   label="推送代码 (git push)"
-                  hint={`推送目标：${targetLabel}（新分支首次推送自动绑定 upstream）`}
+                  hint={`点击预览待推送提交与变更文件树，目标：${targetLabel}`}
                   side="bottom"
                 >
                   <button
-                    onClick={handlePush}
-                    disabled={pulling || pushing || !currentRemote}
+                    onClick={() => setShowPushModal(true)}
+                    disabled={pulling || pushing || !currentRemote || !gitStatus}
                     className={`action-btn action-btn-primary ${pushing ? "opacity-70" : ""}`}
                   >
                     {pushing ? (
@@ -688,6 +693,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
               onCopyMessage={handleCopyCommitMessage}
               onRevertCommit={handleRevertCommit}
               onCherryPickCommit={handleCherryPickCommit}
+              onResetCommit={(commit) => setResetCommit(commit)}
               onPreviewCommitFileDiff={(commit, file) =>
                 setDiffTarget({
                   kind: "commit",
@@ -859,6 +865,36 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
           projectPath={project.path}
           target={diffTarget}
           onClose={() => setDiffTarget(null)}
+        />
+      )}
+
+      {/* IDEA-style Push Preview Modal */}
+      {showPushModal && gitStatus && (
+        <GitPushModal
+          projectName={localProject.name}
+          projectPath={project.path}
+          gitStatus={gitStatus}
+          remotes={remotes}
+          initialRemote={currentRemote}
+          onClose={() => setShowPushModal(false)}
+          onSuccess={() => {
+            loadProjectDetails();
+            markProjectDirty(project.path);
+          }}
+        />
+      )}
+
+      {/* IDEA-style Reset Modal */}
+      {resetCommit && gitStatus && (
+        <GitResetModal
+          projectPath={project.path}
+          currentBranch={gitStatus.branch}
+          commit={resetCommit}
+          onClose={() => setResetCommit(null)}
+          onSuccess={() => {
+            loadProjectDetails();
+            markProjectDirty(project.path);
+          }}
         />
       )}
 

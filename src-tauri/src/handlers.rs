@@ -45,6 +45,7 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         git::git_stash_drop,
         git::git_revert_commit,
         git::git_cherry_pick,
+        git::git_reset_to_commit,
         git::get_conflict_file_content,
         git::git_checkout_conflict_version,
         git::git_mark_resolved,

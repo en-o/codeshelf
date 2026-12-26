@@ -34,6 +34,7 @@ interface CommitCardProps {
   onCopyMessage: (message: string) => void;
   onRevertCommit: (commit: CommitInfo) => void;
   onCherryPickCommit: (commit: CommitInfo) => void;
+  onResetCommit?: (commit: CommitInfo) => void;
   onPreviewCommitFileDiff?: (commit: CommitInfo, file: string) => void;
 }
 
@@ -51,6 +52,7 @@ export function CommitCard({
   onCopyMessage,
   onRevertCommit,
   onCherryPickCommit,
+  onResetCommit,
   onPreviewCommitFileDiff,
 }: CommitCardProps) {
   const [files, setFiles] = useState<CommitFileChange[]>([]);
@@ -256,6 +258,23 @@ export function CommitCard({
                     摘取 (cherry-pick)
                   </button>
                 </Tip>
+                {onResetCommit && (
+                  <Tip
+                    label="回滚到此提交 (git reset)"
+                    hint="支持 Soft（保留暂存）/ Mixed（保留工作区）/ Hard（丢弃改动）三种模式"
+                  >
+                    <button
+                      className="commit-action-btn"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onResetCommit(commit);
+                      }}
+                    >
+                      <RotateCcw size={12} />
+                      回滚到此 (reset)
+                    </button>
+                  </Tip>
+                )}
               </div>
             </div>
           )}
