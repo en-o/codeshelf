@@ -169,7 +169,7 @@ fn apply_macos_window_style(app: &mut tauri::App) {
         app.set_activation_policy(policy);
 
         if let Some(window) = app.get_webview_window("main") {
-            use objc2_app_kit::{NSColor, NSWindow};
+            use objc2_app_kit::{NSColor, NSWindow, NSWindowCollectionBehavior};
             use objc2_foundation::MainThreadMarker;
 
             if let Ok(ns_win) = window.ns_window() {
@@ -179,6 +179,12 @@ fn apply_macos_window_style(app: &mut tauri::App) {
                 ns_window.setBackgroundColor(Some(&clear));
                 ns_window.setOpaque(false);
                 ns_window.setHasShadow(true);
+                // 窗口停在别的桌面（Space）时，从托盘 / Dock / Spotlight / 快捷键唤起，
+                // 应该把窗口**拉到当前桌面**，而不是让用户被系统带去别的桌面、
+                // 或停在原地什么都看不到。叠加在系统默认行为之上，不改其他窗口特性。
+                ns_window.setCollectionBehavior(
+                    ns_window.collectionBehavior() | NSWindowCollectionBehavior::MoveToActiveSpace,
+                );
             }
         }
     }
