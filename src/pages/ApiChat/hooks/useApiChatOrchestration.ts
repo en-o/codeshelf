@@ -14,10 +14,12 @@ import {
 } from "@/services/mcp/toolLoop";
 import { mcpClient } from "@/services/mcp/client";
 import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import type { ApiChatSession, ChatMessage } from "@/types";
 
-interface LlmContext {
+export interface LlmContext {
   providerId: string;
+  modelId: string;
   model: string;
   baseUrl: string;
   apiKey?: string;
@@ -25,11 +27,13 @@ interface LlmContext {
   stream?: boolean;
 }
 
-interface RunArgs {
+export interface RunArgs {
   session: ApiChatSession;
   llm: LlmContext;
   onSession: (s: ApiChatSession) => void;
   onError: (msg: string) => void;
+  /** 真正获取到运行锁、开始执行时同步触发（可用于清空输入框） */
+  onStarted?: () => void;
 }
 
 function makeMessage(role: ChatMessage["role"], content: string, extra?: Partial<ChatMessage>): ChatMessage {
@@ -82,12 +86,14 @@ function toStreamMessages(session: ApiChatSession): ChatStreamMessage[] {
 }
 
 export function useApiChatOrchestration() {
-  const { streaming, thinkingBuffer, start, stop } = useChatStream();
-  const [loading, setLoading] = useState(false);
+  const { streaming, streamingSessionId, thinkingBuffer, start, stop } = useChatStream();
+  const [running, setRunning] = useState(false);
+  const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   // single-flight：send / regenerate / retryUser / retryFromError 共用这一把**同步**锁。
-  // `loading` 是 state，setLoading 之后到重新渲染之间还能再进来一次；
-  // 而 send 在 setLoading 之前就要 await persist，窗口足够两次 Enter 双双通过。
+  // `running` 是 state，setRunning 之后到重新渲染之间还能再进来一次；
+  // 而 send 在 setRunning 之前就要 await persist，窗口足够两次 Enter 双双通过。
   const runLockRef = useRef(false);
+  const abortedRef = useRef(false);
   const currentSessionRef = useRef<ApiChatSession | null>(null);
   const onSessionRef = useRef<((s: ApiChatSession) => void) | null>(null);
   const onErrorRef = useRef<((msg: string) => void) | null>(null);
@@ -99,12 +105,22 @@ export function useApiChatOrchestration() {
     return saved;
   }
 
+  async function persistSafe(session: ApiChatSession): Promise<void> {
+    try {
+      await persist(session);
+    } catch (err) {
+      showToast("error", errMsg(err, "保存会话失败"));
+    }
+  }
+
   async function runLoop(session: ApiChatSession, llm: LlmContext): Promise<void> {
+    if (abortedRef.current) return;
     const hasEndpoints = session.selectedEndpointIds.length > 0;
     const gatewayUp = hasEndpoints ? await mcpClient.isAvailable() : false;
+    if (abortedRef.current) return;
     const useDirect = hasEndpoints && !gatewayUp;
 
-    // 网关不可用时构建直连工具 + 派发器（兜底，不再硬性失败整轮）
+    // 网关不可用时构建直连工具 + 派发器（兜底，失败则直接报错返回）
     let direct: {
       tools: FunctionTool[];
       dispatch: (call: ToolCallSummary) => Promise<ToolDispatchResult>;
@@ -114,13 +130,18 @@ export function useApiChatOrchestration() {
         direct = await buildDirectTools(session.selectedEndpointIds);
         showToast("info", "MCP Gateway 未启动，已切换为直连后端执行接口");
       } catch (err) {
-        onErrorRef.current?.(err instanceof Error ? err.message : String(err));
+        onErrorRef.current?.(errMsg(err, "构建直连工具失败"));
+        return;
       }
     }
+    if (abortedRef.current) return;
 
     try {
       await runToolLoop({
         startStream: start,
+        sessionId: session.id,
+        stream: llm.stream ?? true,
+        isAborted: () => abortedRef.current,
         provider: {
           providerId: llm.providerId,
           model: llm.model,
@@ -143,6 +164,7 @@ export function useApiChatOrchestration() {
         },
         dispatch: useDirect && direct ? direct.dispatch : dispatchViaMcp,
         onAssistantDelta: (full, thinking) => {
+          if (abortedRef.current) return;
           const cur = currentSessionRef.current;
           if (!cur) return;
           const messages = [...cur.messages];
@@ -180,14 +202,44 @@ export function useApiChatOrchestration() {
           } else {
             nextMessages = [...cur.messages, assistantMsg];
           }
-          const updated: ApiChatSession = { ...cur, messages: nextMessages };
-          try {
-            await persist(updated);
-          } catch {
-            /* ignore */
+          await persistSafe({ ...cur, messages: nextMessages });
+        },
+        onCancelled: async ({ content, thinking }) => {
+          const cur = currentSessionRef.current;
+          if (!cur) return;
+          const hasPartial = Boolean(content.trim() || thinking.trim());
+          const lastIdx = cur.messages.length - 1;
+          const last = cur.messages[lastIdx];
+          if (hasPartial) {
+            let nextMessages: ChatMessage[];
+            if (last?.role === "assistant" && !last.toolCalls && !last.error) {
+              nextMessages = [...cur.messages];
+              nextMessages[lastIdx] = {
+                ...last,
+                content,
+                thinkingContent: thinking || last.thinkingContent,
+              };
+            } else {
+              nextMessages = [
+                ...cur.messages,
+                makeMessage("assistant", content, { thinkingContent: thinking || undefined }),
+              ];
+            }
+            await persistSafe({ ...cur, messages: nextMessages });
+          } else if (
+            last?.role === "assistant" &&
+            !last.toolCalls &&
+            !last.error &&
+            !last.content.trim() &&
+            !last.thinkingContent?.trim()
+          ) {
+            const next = { ...cur, messages: cur.messages.slice(0, -1) };
+            currentSessionRef.current = next;
+            onSessionRef.current?.(next);
           }
         },
         onToolStart: ({ call }) => {
+          if (abortedRef.current) return;
           const cur = currentSessionRef.current;
           if (!cur) return;
           const pending = makeMessage("tool", "调用中…", {
@@ -227,50 +279,61 @@ export function useApiChatOrchestration() {
           if (idx >= 0) {
             nextMessages = [...cur.messages];
             nextMessages[idx] = { ...nextMessages[idx], ...extra, content };
+          } else if (abortedRef.current && result.content === "已取消") {
+            return;
           } else {
             nextMessages = [...cur.messages, makeMessage("tool", content, extra)];
           }
-          const updated: ApiChatSession = { ...cur, messages: nextMessages };
-          try {
-            await persist(updated);
-          } catch {
-            /* ignore */
-          }
+          await persistSafe({ ...cur, messages: nextMessages });
         },
         onRetry: ({ attempt }) =>
           showToast("info", `请求失败，正在重试（第 ${attempt} 次）`),
         onError: (msg) => {
+          if (abortedRef.current) return;
           onErrorRef.current?.(msg);
           // 追加一条内联可重试错误气泡（assistant + error），供 UI 一键重试
           const cur = currentSessionRef.current;
           if (!cur) return;
           const last = cur.messages[cur.messages.length - 1];
           if (last?.role === "assistant" && last.error) return;
-          const errMsg = makeMessage("assistant", msg, { error: true });
-          const next = { ...cur, messages: [...cur.messages, errMsg] };
+          const errorBubble = makeMessage("assistant", msg, { error: true });
+          const next = { ...cur, messages: [...cur.messages, errorBubble] };
           currentSessionRef.current = next;
           onSessionRef.current?.(next);
-          persist(next).catch(() => {});
+          persistSafe(next);
         },
       });
     } catch (err) {
-      onErrorRef.current?.(err instanceof Error ? err.message : String(err));
+      if (!abortedRef.current) {
+        onErrorRef.current?.(errMsg(err, "对话执行失败"));
+      }
     }
   }
 
-  /** 入口统一包一层：锁在任何 await 之前同步建立。 */
-  async function withRunLock(fn: () => Promise<void>): Promise<void> {
-    if (runLockRef.current) return;
+  /** 入口统一包一层：锁在任何 await 之前同步建立，且在 stop/error/完成时保证释放。 */
+  async function withRunLock(
+    sessionId: string,
+    fn: () => Promise<void>,
+    onStarted?: () => void,
+  ): Promise<boolean> {
+    if (runLockRef.current) return false;
     runLockRef.current = true;
+    abortedRef.current = false;
+    setRunning(true);
+    setRunningSessionId(sessionId);
+    onStarted?.();
     try {
       await fn();
+      return true;
     } finally {
       runLockRef.current = false;
+      setRunning(false);
+      setRunningSessionId(null);
     }
   }
 
-  async function send(args: RunArgs, userText: string): Promise<void> {
-    await withRunLock(() => sendInner(args, userText));
+  async function send(args: RunArgs, userText: string): Promise<boolean> {
+    return withRunLock(args.session.id, () => sendInner(args, userText), args.onStarted);
   }
 
   async function sendInner(args: RunArgs, userText: string): Promise<void> {
@@ -283,64 +346,91 @@ export function useApiChatOrchestration() {
     const next: ApiChatSession = {
       ...session,
       providerId: llm.providerId,
+      modelId: llm.modelId,
       messages: [...session.messages, userMessage],
     };
-    setLoading(true);
+    let saved: ApiChatSession;
     try {
-      const saved = await persist(next);
-      await runLoop(saved, llm);
-    } finally {
-      setLoading(false);
+      saved = await persist(next);
+    } catch (err) {
+      onError(errMsg(err, "保存会话失败"));
+      return;
     }
+    await runLoop(saved, llm);
   }
 
-  async function regenerate(args: RunArgs, targetMessageId: string): Promise<void> {
-    const idx = args.session.messages.findIndex((m) => m.id === targetMessageId);
-    if (idx < 0) return;
-    const prevUser = [...args.session.messages.slice(0, idx)].reverse().find((m) => m.role === "user");
-    if (!prevUser) return;
-    await send(args, prevUser.content);
-  }
-
-  async function retryUser(args: RunArgs, targetMessageId: string): Promise<void> {
-    const idx = args.session.messages.findIndex((m) => m.id === targetMessageId);
-    if (idx < 0) return;
-    const target = args.session.messages[idx];
-    if (target.role !== "user") return;
-    await send(args, target.content);
-  }
-
-  /** 错误气泡"重试"：丢弃最后一条 user 之后的所有消息（错误气泡 / 半截 assistant / tool），从该 user 重跑（不重复追加 user） */
-  async function retryFromError(args: RunArgs): Promise<void> {
-    await withRunLock(() => retryFromErrorInner(args));
-  }
-
-  async function retryFromErrorInner(args: RunArgs): Promise<void> {
+  /** 截断指定 user 消息之后的所有内容（含旧回复/工具调用/错误气泡），从该 user 重跑（不重复追加 user） */
+  async function runFromUserIndex(args: RunArgs, userIdx: number): Promise<void> {
     const { session, llm, onSession, onError } = args;
     currentSessionRef.current = session;
     onSessionRef.current = onSession;
     onErrorRef.current = onError;
+
+    const trimmed = session.messages.slice(0, userIdx + 1);
+    let saved: ApiChatSession;
+    try {
+      saved = await persist({
+        ...session,
+        providerId: llm.providerId,
+        modelId: llm.modelId,
+        messages: trimmed,
+      });
+    } catch (err) {
+      onError(errMsg(err, "保存会话失败"));
+      return;
+    }
+    await runLoop(saved, llm);
+  }
+
+  async function regenerate(args: RunArgs, targetMessageId: string): Promise<boolean> {
+    const idx = args.session.messages.findIndex((m) => m.id === targetMessageId);
+    if (idx < 0) return false;
+    let userIdx = -1;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (args.session.messages[i].role === "user") {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx < 0) return false;
+    return withRunLock(args.session.id, () => runFromUserIndex(args, userIdx), args.onStarted);
+  }
+
+  async function retryUser(args: RunArgs, targetMessageId: string): Promise<boolean> {
+    const idx = args.session.messages.findIndex((m) => m.id === targetMessageId);
+    if (idx < 0 || args.session.messages[idx].role !== "user") return false;
+    return withRunLock(args.session.id, () => runFromUserIndex(args, idx), args.onStarted);
+  }
+
+  /** 错误气泡"重试"：丢弃最后一条 user 之后的所有消息（错误气泡 / 半截 assistant / tool），从该 user 重跑（不重复追加 user） */
+  async function retryFromError(args: RunArgs): Promise<boolean> {
     let lastUserIdx = -1;
-    for (let i = session.messages.length - 1; i >= 0; i--) {
-      if (session.messages[i].role === "user") {
+    for (let i = args.session.messages.length - 1; i >= 0; i--) {
+      if (args.session.messages[i].role === "user") {
         lastUserIdx = i;
         break;
       }
     }
-    if (lastUserIdx < 0) return;
-    const trimmed = session.messages.slice(0, lastUserIdx + 1);
-    setLoading(true);
-    try {
-      const saved = await persist({ ...session, messages: trimmed });
-      await runLoop(saved, llm);
-    } finally {
-      setLoading(false);
-    }
+    if (lastUserIdx < 0) return false;
+    return withRunLock(args.session.id, () => runFromUserIndex(args, lastUserIdx), args.onStarted);
   }
 
   async function stopAll() {
+    abortedRef.current = true;
     await stop();
   }
 
-  return { streaming, thinkingBuffer, loading, send, regenerate, retryUser, retryFromError, stop: stopAll };
+  const activeRunning = running || streaming;
+  return {
+    streaming,
+    running: activeRunning,
+    loading: activeRunning,
+    streamingSessionId: runningSessionId ?? streamingSessionId,
+    thinkingBuffer,
+    send,
+    regenerate,
+    retryUser,
+    retryFromError,
+    stop: stopAll,
+  };
 }

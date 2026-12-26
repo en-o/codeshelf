@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Library, ListPlus } from "lucide-react";
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
@@ -29,13 +29,35 @@ import { RenameDialog } from "@/pages/Chat/components/RenameDialog";
 import { ApiSessionSidebar } from "./components/ApiSessionSidebar";
 import { LibraryManagerDialog } from "./components/LibraryManagerDialog";
 import { EndpointPickerDialog } from "./components/EndpointPickerDialog";
-import { useApiChatOrchestration } from "./hooks/useApiChatOrchestration";
+import { useApiChatOrchestration, type LlmContext } from "./hooks/useApiChatOrchestration";
 import { errMsg } from "@/utils/errMsg";
 import {
   buildModelOptions,
   getDefaultOptionKey,
   summarizeTitle,
+  type ModelOption,
 } from "@/utils/aiModels";
+
+function sortSessionSummaries(list: ApiChatSessionSummary[]): ApiChatSessionSummary[] {
+  return [...list].sort((a, b) => {
+    const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+    if (pinDiff !== 0) return pinDiff;
+    if (a.updatedAt === b.updatedAt) return 0;
+    return (a.updatedAt || "") < (b.updatedAt || "") ? 1 : -1;
+  });
+}
+
+function toLlmContext(selected: ModelOption): LlmContext {
+  return {
+    providerId: selected.providerId,
+    modelId: selected.modelId,
+    model: selected.model.model,
+    baseUrl: selected.baseUrl,
+    apiKey: selected.apiKey,
+    thinking: selected.model.thinking,
+    stream: selected.model.stream !== false,
+  };
+}
 
 export function ApiChatPage() {
   const aiProviders = useAiProvidersStore((s) => s.aiProviders);
@@ -69,7 +91,25 @@ export function ApiChatPage() {
 
   const endpointLookup = useMcpEndpointLookup(endpoints);
 
-  const { streaming, thinkingBuffer, send, regenerate, retryUser, retryFromError, stop } = useApiChatOrchestration();
+  const {
+    running,
+    streamingSessionId,
+    thinkingBuffer,
+    send,
+    regenerate,
+    retryUser,
+    retryFromError,
+    stop,
+  } = useApiChatOrchestration();
+
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+  const activeSessionRef = useRef(activeSession);
+  activeSessionRef.current = activeSession;
+  const loadSeqRef = useRef(0);
+  const preloadedSessionIdRef = useRef<string | null>(null);
 
   const normalized = useMemo(() => ensureAiDefaultProvider(aiProviders), [aiProviders, ensureAiDefaultProvider]);
   const modelOptions = useMemo(() => buildModelOptions(normalized), [normalized]);
@@ -83,8 +123,8 @@ export function ApiChatPage() {
       const [g, e] = await Promise.all([listApiGroups(), listApiEndpoints()]);
       setGroups(g);
       setEndpoints(e);
-    } catch {
-      /* ignore */
+    } catch (e) {
+      showToast("error", errMsg(e, "加载接口库失败"));
     }
   }
 
@@ -96,7 +136,7 @@ export function ApiChatPage() {
     async function load() {
       setListLoading(true);
       try {
-        const list = await listApiChatSessions();
+        const list = sortSessionSummaries(await listApiChatSessions());
         setSessions(list);
         if (list.length > 0) {
           setActiveSessionId((prev) => prev ?? list[0].id);
@@ -111,15 +151,24 @@ export function ApiChatPage() {
   }, []);
 
   useEffect(() => {
+    const seq = ++loadSeqRef.current;
+    let cancelled = false;
+
     async function load() {
       if (!activeSessionId) {
         setActiveSession(null);
         return;
       }
+      if (preloadedSessionIdRef.current === activeSessionId) {
+        preloadedSessionIdRef.current = null;
+        return;
+      }
       try {
         const s = await getApiChatSession(activeSessionId);
+        if (cancelled || seq !== loadSeqRef.current) return;
         setActiveSession(s);
       } catch (e) {
+        if (cancelled || seq !== loadSeqRef.current) return;
         // 会话读不出来是真故障（文件损坏 / 库打不开），不能只是静默清空 ——
         // 用户看到的是"会话内容凭空消失"，却不知道为什么。
         setActiveSession(null);
@@ -127,6 +176,9 @@ export function ApiChatPage() {
       }
     }
     load();
+    return () => {
+      cancelled = true;
+    };
   }, [activeSessionId]);
 
   function syncSummary(session: ApiChatSession) {
@@ -156,14 +208,16 @@ export function ApiChatPage() {
         ) {
           return prev;
         }
-        return prev.map((s) => (s.id === session.id ? summary : s));
+        return sortSessionSummaries(prev.map((s) => (s.id === session.id ? summary : s)));
       }
-      return [summary, ...prev];
+      return sortSessionSummaries([summary, ...prev]);
     });
   }
 
   function handleSession(next: ApiChatSession) {
-    setActiveSession(next);
+    if (next.id === activeSessionIdRef.current) {
+      setActiveSession(next);
+    }
     syncSummary(next);
   }
 
@@ -173,6 +227,7 @@ export function ApiChatPage() {
       setCurrentPage("aiProviders");
       return;
     }
+    if (running) await stop().catch(() => {});
     try {
       const s = await createApiChatSession({
         title: "新接口对话",
@@ -180,20 +235,24 @@ export function ApiChatPage() {
         modelId: selected.modelId,
         selectedEndpointIds: endpointIds,
       });
-      setSessions((prev) => [
-        {
-          id: s.id,
-          title: s.title,
-          providerId: s.providerId,
-          modelId: s.modelId,
-          createdAt: s.createdAt,
-          updatedAt: s.updatedAt,
-          messageCount: s.messages.length,
-          endpointCount: s.selectedEndpointIds.length,
-          pinned: s.pinned,
-        },
-        ...prev,
-      ]);
+      setSessions((prev) =>
+        sortSessionSummaries([
+          {
+            id: s.id,
+            title: s.title,
+            providerId: s.providerId,
+            modelId: s.modelId,
+            createdAt: s.createdAt,
+            updatedAt: s.updatedAt,
+            messageCount: s.messages.length,
+            endpointCount: s.selectedEndpointIds.length,
+            pinned: s.pinned,
+          },
+          ...prev,
+        ]),
+      );
+      preloadedSessionIdRef.current = s.id;
+      loadSeqRef.current += 1;
       setActiveSession(s);
       setActiveSessionId(s.id);
       setInput("");
@@ -204,9 +263,10 @@ export function ApiChatPage() {
   }
 
   async function handleUpdateBoundEndpoints(endpointIds: string[]) {
-    if (!activeSession) return;
+    const cur = activeSessionRef.current;
+    if (!cur) return;
     try {
-      const next: ApiChatSession = { ...activeSession, selectedEndpointIds: endpointIds };
+      const next: ApiChatSession = { ...cur, selectedEndpointIds: endpointIds };
       const saved = await saveApiChatSession(next);
       handleSession(saved);
       setPickerOpen(null);
@@ -217,12 +277,31 @@ export function ApiChatPage() {
   }
 
   async function handleSelectSession(id: string) {
-    if (id === activeSessionId) return;
+    if (id === activeSessionIdRef.current) return;
     // 切会话前先取消在途请求：否则旧流会继续往新会话里写 delta，
     // 落盘的也是被污染的那一份。
-    if (streaming) await stop().catch(() => {});
+    if (running) await stop().catch(() => {});
     setActiveSessionId(id);
     setInput("");
+  }
+
+  async function handleEditEndpoints(target: ApiChatSessionSummary) {
+    if (target.id === activeSessionIdRef.current && activeSessionRef.current?.id === target.id) {
+      setPickerOpen("edit");
+      return;
+    }
+    if (running) await stop().catch(() => {});
+    try {
+      const loaded = await getApiChatSession(target.id);
+      preloadedSessionIdRef.current = loaded.id;
+      loadSeqRef.current += 1;
+      setActiveSession(loaded);
+      setActiveSessionId(loaded.id);
+      setInput("");
+      setPickerOpen("edit");
+    } catch (e) {
+      showToast("error", "打开会话失败", errMsg(e, "无法读取该会话"));
+    }
   }
 
   async function handleDeleteSession(target: ApiChatSessionSummary) {
@@ -233,11 +312,14 @@ export function ApiChatPage() {
       confirmLabel: "删除",
     });
     if (!ok) return;
+    if (running && (streamingSessionId === target.id || activeSessionIdRef.current === target.id)) {
+      await stop().catch(() => {});
+    }
     try {
       await deleteApiChatSession(target.id);
+      const remaining = sessionsRef.current.filter((s) => s.id !== target.id);
       setSessions((prev) => prev.filter((s) => s.id !== target.id));
-      if (activeSessionId === target.id) {
-        const remaining = sessions.filter((s) => s.id !== target.id);
+      if (activeSessionIdRef.current === target.id) {
         const next = remaining[0]?.id ?? null;
         setActiveSessionId(next);
         if (!next) setActiveSession(null);
@@ -252,7 +334,13 @@ export function ApiChatPage() {
     try {
       const updated = await renameApiChatSession(renameTarget.id, title);
       syncSummary(updated);
-      if (activeSession?.id === updated.id) setActiveSession(updated);
+      if (activeSessionIdRef.current === updated.id) {
+        setActiveSession((prev) =>
+          prev && prev.id === updated.id
+            ? { ...prev, title: updated.title, updatedAt: updated.updatedAt }
+            : updated,
+        );
+      }
       setRenameTarget(null);
     } catch (e) {
       showToast("error", errMsg(e, "重命名失败"));
@@ -262,51 +350,68 @@ export function ApiChatPage() {
   async function handleTogglePin(target: ApiChatSessionSummary) {
     try {
       const full =
-        activeSession?.id === target.id ? activeSession : await getApiChatSession(target.id);
+        activeSessionRef.current?.id === target.id
+          ? activeSessionRef.current
+          : await getApiChatSession(target.id);
       const next: ApiChatSession = { ...full, pinned: !full.pinned };
       const saved = await saveApiChatSession(next);
-      handleSession(saved);
+      syncSummary(saved);
+      if (saved.id === activeSessionIdRef.current) {
+        setActiveSession(saved);
+      }
     } catch (e) {
       showToast("error", errMsg(e, "操作失败"));
     }
   }
 
   async function handleSend() {
-    if (!activeSession || !selected || streaming) return;
-    if (!input.trim()) return;
+    if (!activeSession || !selected || running) return;
     const text = input.trim();
-    setInput("");
-    await send(
+    if (!text) return;
+    const targetSession = activeSession;
+    const started = await send(
       {
-        session: activeSession,
-        llm: {
-          providerId: selected.providerId,
-          model: selected.model.model,
-          baseUrl: selected.baseUrl,
-          apiKey: selected.apiKey,
-          thinking: selected.model.thinking,
-          stream: selected.model.stream !== false,
-        },
+        session: targetSession,
+        llm: toLlmContext(selected),
         onSession: handleSession,
         onError: (msg) => showToast("error", msg),
+        onStarted: () => setInput(""),
       },
       text,
     );
+    if (!started) return;
 
     // 如果还是默认标题，取用户首条为标题
-    const cur = activeSession;
-    if (cur && (cur.title === "新接口对话" || !cur.title.trim())) {
-      const generated = summarizeTitle([...cur.messages, { id: "", role: "user", content: text, createdAt: "" }]);
+    const latest =
+      activeSessionRef.current?.id === targetSession.id
+        ? activeSessionRef.current
+        : targetSession;
+    if (latest && (latest.title === "新接口对话" || !latest.title.trim())) {
+      const generated = summarizeTitle(
+        latest.messages.length > 0
+          ? latest.messages
+          : [{ id: "", role: "user", content: text, createdAt: "" }],
+      );
       if (generated) {
         try {
-          const renamed = await renameApiChatSession(cur.id, generated);
+          const renamed = await renameApiChatSession(latest.id, generated);
           syncSummary(renamed);
+          if (renamed.id === activeSessionIdRef.current) {
+            setActiveSession((prev) =>
+              prev && prev.id === renamed.id
+                ? { ...prev, title: renamed.title, updatedAt: renamed.updatedAt }
+                : prev,
+            );
+          }
         } catch {
-          /* ignore */
+          /* 自动命名失败不影响主流程 */
         }
       }
     }
   }
+
+  const isCurrentStreaming =
+    running && (streamingSessionId === null || streamingSessionId === activeSession?.id);
 
   return (
     <div className="flex flex-col h-full min-h-0 overflow-hidden">
@@ -322,7 +427,7 @@ export function ApiChatPage() {
               className="px-2 py-1 text-xs border border-gray-200 rounded-lg bg-white text-gray-700 max-w-[240px]"
               value={effectiveKey ?? ""}
               onChange={(e) => setSelectedModelKey(e.target.value)}
-              disabled={streaming}
+              disabled={running}
             >
               {modelOptions.map((opt) => (
                 <option key={opt.key} value={opt.key}>
@@ -333,7 +438,7 @@ export function ApiChatPage() {
             </select>
           )}
           <button
-            className="px-2 py-1 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 flex items-center gap-1"
+            className="px-2 py-1 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 dark:hover:bg-slate-800 flex items-center gap-1"
             onClick={() => setLibraryOpen(true)}
             title="管理接口库（分组 / 接口 / 鉴权）"
           >
@@ -341,7 +446,7 @@ export function ApiChatPage() {
           </button>
           {activeSession && (
             <button
-              className="px-2 py-1 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 flex items-center gap-1"
+              className="px-2 py-1 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 dark:hover:bg-slate-800 flex items-center gap-1"
               onClick={() => setPickerOpen("edit")}
               title="修改当前会话绑定的接口"
             >
@@ -384,10 +489,7 @@ export function ApiChatPage() {
           onRename={(s) => setRenameTarget(s)}
           onDelete={handleDeleteSession}
           onTogglePin={handleTogglePin}
-          onEditEndpoints={(s) => {
-            setActiveSessionId(s.id);
-            setPickerOpen("edit");
-          }}
+          onEditEndpoints={handleEditEndpoints}
         />
 
         <main className="flex-1 p-5 space-y-4 min-h-0 min-w-0 overflow-hidden">
@@ -410,36 +512,39 @@ export function ApiChatPage() {
           {isConfigured && activeSession && (
             <div className="flex flex-col h-full min-w-0">
               {activeSession.selectedEndpointIds.length === 0 && (
-                <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3">
-                  当前会话未绑定任何接口。模型无法调用 API，请先通过右上角"已绑 N 个接口"按钮选择。
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen("edit")}
+                  className="w-full text-left text-[11px] text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900 transition-colors rounded-lg px-3 py-2 mb-3 cursor-pointer"
+                >
+                  当前会话未绑定任何接口，模型无法调用 API。点击此处或顶部栏「已绑 0 个接口」按钮选择接口 →
+                </button>
               )}
               <MessageList
+                sessionId={activeSession.id}
                 messages={activeSession.messages}
-                streaming={streaming}
-                thinkingBuffer={thinkingBuffer}
+                streaming={isCurrentStreaming}
+                thinkingBuffer={isCurrentStreaming ? thinkingBuffer : ""}
                 endpointLookup={endpointLookup}
+                emptyHint={
+                  <>
+                    <div className="text-sm font-medium text-gray-600">开始一段接口对话</div>
+                    <div className="text-xs text-gray-400 mt-1">
+                      用自然语言描述需求，模型会自动选择并调用当前会话绑定的接口
+                    </div>
+                  </>
+                }
                 onCopy={(m) => {
                   navigator.clipboard.writeText(m.content).then(
                     () => showToast("success", "已复制"),
                     () => showToast("error", "复制失败"),
                   );
                 }}
-                onEditUser={() => {
-                  showToast("info", "接口对话暂不支持消息编辑");
-                }}
                 onRegenerateAssistant={async (m) => {
                   if (!selected) return;
                   const args = {
                     session: activeSession,
-                    llm: {
-                      providerId: selected.providerId,
-                      model: selected.model.model,
-                      baseUrl: selected.baseUrl,
-                      apiKey: selected.apiKey,
-                      thinking: selected.model.thinking,
-                      stream: selected.model.stream !== false,
-                    },
+                    llm: toLlmContext(selected),
                     onSession: handleSession,
                     onError: (msg: string) => showToast("error", msg),
                   };
@@ -454,14 +559,7 @@ export function ApiChatPage() {
                   await retryUser(
                     {
                       session: activeSession,
-                      llm: {
-                        providerId: selected.providerId,
-                        model: selected.model.model,
-                        baseUrl: selected.baseUrl,
-                        apiKey: selected.apiKey,
-                        thinking: selected.model.thinking,
-                        stream: selected.model.stream !== false,
-                      },
+                      llm: toLlmContext(selected),
                       onSession: handleSession,
                       onError: (msg) => showToast("error", msg),
                     },
@@ -490,16 +588,17 @@ export function ApiChatPage() {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
                       handleSend();
                     }
                   }}
-                  disabled={streaming}
+                  disabled={running}
                 />
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-gray-400">Enter 发送 · Shift+Enter 换行</span>
-                  {streaming ? (
+                  {running ? (
                     <button
                       className="px-3 py-1 text-xs bg-red-500 text-white rounded-lg"
                       onClick={stop}

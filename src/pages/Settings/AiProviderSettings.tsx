@@ -1,9 +1,10 @@
 import { useMemo, useState, useEffect, useRef, forwardRef, useImperativeHandle } from "react";
-import { Plus, X, Pencil, FolderOpen, ChevronDown } from "lucide-react";
+import { Plus, X, Pencil, Trash2, FolderOpen, ChevronDown, Eye, EyeOff } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { showToast } from "@/components/ui";
+import { showToast, Tip } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import { errMsg } from "@/utils/errMsg";
 import { migrateChatHistoryDir } from "@/services/chat";
 import type { AiProviderConfig, AiModelConfig } from "@/types";
@@ -110,12 +111,12 @@ function createProviderTemplate(form: ProviderForm): AiProviderConfig {
 }
 
 const initialForm = (): ProviderForm => ({
-  name: "",
+  name: PRESET_LABELS.openai,
   providerType: "preset",
   presetKey: "openai",
   baseUrl: PRESET_BASE_URL.openai,
   apiKey: "",
-  enabled: false,
+  enabled: true,
   isDefaultProvider: false,
   models: [],
 });
@@ -133,6 +134,9 @@ function ProviderFormDrawer({
   title,
   form,
   editingId,
+  hasExistingApiKey,
+  clearApiKey,
+  onClearApiKeyChange,
   onClose,
   onSubmit,
   onProviderTypeChange,
@@ -147,6 +151,9 @@ function ProviderFormDrawer({
   title: string;
   form: ProviderForm;
   editingId: string | null;
+  hasExistingApiKey: boolean;
+  clearApiKey: boolean;
+  onClearApiKeyChange: (value: boolean) => void;
   onClose: () => void;
   onSubmit: () => void;
   onProviderTypeChange: (type: "preset" | "custom") => void;
@@ -158,6 +165,24 @@ function ProviderFormDrawer({
   onSetDefaultModel: (id: string) => void;
 }) {
   const [showModelPicker, setShowModelPicker] = useState(false);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const modelPickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setShowModelPicker(false);
+    setShowApiKey(false);
+  }, [open, editingId]);
+
+  useEffect(() => {
+    if (!showModelPicker) return;
+    function handleClickOutside(e: MouseEvent) {
+      if (modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
+        setShowModelPicker(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [showModelPicker]);
 
   // 获取当前供应商可用的内置模型（排除已添加的）
   const availablePresets = form.providerType === "preset" && form.presetKey
@@ -176,9 +201,11 @@ function ProviderFormDrawer({
             <div className="text-sm font-semibold text-gray-900">{title}</div>
             <div className="text-xs text-gray-500 mt-0.5">填写供应商信息与模型列表</div>
           </div>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-700">
-            <X size={16} />
-          </button>
+          <Tip label="关闭">
+            <button onClick={onClose} className="p-1 text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 rounded">
+              <X size={16} />
+            </button>
+          </Tip>
         </div>
 
         <div className="flex-1 overflow-auto p-5 space-y-4">
@@ -220,26 +247,66 @@ function ProviderFormDrawer({
               <label className="text-xs text-gray-500">Base URL</label>
               <input
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg"
+                placeholder="https://api.openai.com/v1"
                 value={form.baseUrl}
                 onChange={(e) => onFormChange({ baseUrl: e.target.value })}
               />
             </div>
             <div className="space-y-1">
               <label className="text-xs text-gray-500">API Key</label>
-              <input
-                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg"
-                type="password"
-                placeholder={editingId ? "留空表示不修改" : "请输入 API Key"}
-                value={form.apiKey}
-                onChange={(e) => onFormChange({ apiKey: e.target.value })}
-              />
+              <div className="relative">
+                <input
+                  className="w-full px-3 py-2 pr-9 text-sm border border-gray-200 rounded-lg disabled:opacity-50"
+                  type={showApiKey ? "text" : "password"}
+                  disabled={clearApiKey}
+                  placeholder={
+                    clearApiKey
+                      ? "保存后将清除已保存的 API Key"
+                      : editingId && hasExistingApiKey
+                        ? "留空表示保持已保存的 API Key 不变"
+                        : "请输入 API Key（本地模型可留空）"
+                  }
+                  value={form.apiKey ?? ""}
+                  onChange={(e) => {
+                    if (clearApiKey) onClearApiKeyChange(false);
+                    onFormChange({ apiKey: e.target.value });
+                  }}
+                />
+                <Tip label={showApiKey ? "隐藏 API Key" : "显示 API Key"}>
+                  <button
+                    type="button"
+                    disabled={clearApiKey}
+                    onClick={() => setShowApiKey((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-slate-200 disabled:opacity-40"
+                  >
+                    {showApiKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </Tip>
+              </div>
+              {editingId && hasExistingApiKey && (
+                <label className="inline-flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={clearApiKey}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      onClearApiKeyChange(checked);
+                      if (checked) onFormChange({ apiKey: "" });
+                    }}
+                  />
+                  清除已保存的 API Key（适用于本地 Ollama 或免鉴权代理）
+                </label>
+              )}
             </div>
             <div className="flex items-center gap-3">
               <label className="text-xs text-gray-500">启用</label>
               <input
                 type="checkbox"
                 checked={form.enabled}
-                onChange={(e) => onFormChange({ enabled: e.target.checked })}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  onFormChange(checked ? { enabled: true } : { enabled: false, isDefaultProvider: false });
+                }}
               />
             </div>
             <div className="flex items-center gap-3">
@@ -247,20 +314,24 @@ function ProviderFormDrawer({
               <input
                 type="checkbox"
                 checked={form.isDefaultProvider}
-                onChange={(e) => onFormChange({ isDefaultProvider: e.target.checked })}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  onFormChange(checked ? { isDefaultProvider: true, enabled: true } : { isDefaultProvider: false });
+                }}
               />
             </div>
             <div className="text-[11px] text-gray-400 -mt-2">
-              设为默认后，所有AI功能（对话、简历/Dockerfile生成等）将使用该供应商
+              设为默认后，所有AI功能（对话、简历/Dockerfile生成等）将使用该供应商（会自动启用该供应商）
             </div>
           </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h5 className="text-sm font-semibold">模型列表</h5>
-              <div className="relative">
+              <div className="relative" ref={modelPickerRef}>
                 <button
-                  className="text-xs text-blue-600 hover:text-blue-700 flex items-center gap-1"
+                  type="button"
+                  className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 flex items-center gap-1"
                   onClick={() => {
                     if (availablePresets.length > 0) {
                       setShowModelPicker(!showModelPicker);
@@ -278,20 +349,22 @@ function ProviderFormDrawer({
                   <div className="absolute right-0 top-full mt-1 w-56 bg-white border border-gray-200 rounded-lg shadow-lg z-10 py-1 max-h-64 overflow-auto">
                     {availablePresets.map((preset) => (
                       <button
+                        type="button"
                         key={preset.model}
-                        className="w-full text-left px-3 py-2 text-xs hover:bg-blue-50 flex items-center justify-between"
+                        className="w-full text-left px-3 py-2 text-xs hover:bg-blue-50 dark:hover:bg-blue-950 flex items-center justify-between"
                         onClick={() => {
                           onAddModel(preset);
                           setShowModelPicker(false);
                         }}
                       >
                         <span>{preset.model}</span>
-                        {preset.thinking && <span className="text-purple-500 text-[10px]">thinking</span>}
+                        {preset.thinking && <span className="text-purple-500 dark:text-purple-400 text-[10px]">thinking</span>}
                       </button>
                     ))}
                     <div className="border-t border-gray-100 mt-1 pt-1">
                       <button
-                        className="w-full text-left px-3 py-2 text-xs text-gray-500 hover:bg-gray-50"
+                        type="button"
+                        className="w-full text-left px-3 py-2 text-xs text-gray-500 hover:bg-gray-50 dark:hover:bg-slate-700"
                         onClick={() => {
                           onAddModel();
                           setShowModelPicker(false);
@@ -405,9 +478,11 @@ function HistoryDirModal({
       <div className="modal-content w-[520px]" onClick={(event) => event.stopPropagation()}>
         <div className="modal-header">
           <h3>会话历史存储路径</h3>
-          <button onClick={onClose}>
-            <X size={16} />
-          </button>
+          <Tip label="关闭">
+            <button onClick={onClose} className="p-1 text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 rounded">
+              <X size={16} />
+            </button>
+          </Tip>
         </div>
         <div className="modal-body space-y-3">
           <p className="text-xs text-gray-500">
@@ -457,6 +532,7 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
   const setChatHistoryDir = useSettingsStore((s) => s.setChatHistoryDir);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [clearApiKey, setClearApiKey] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [historyState, setHistoryState] = useState<HistoryState>(getHistoryState(chatHistoryDir));
   const [form, setForm] = useState<ProviderForm>(initialForm());
@@ -466,8 +542,13 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
   const providers = aiProviders;
 
   const defaultProviderId = useMemo(
-    () => providers.find((p) => p.isDefaultProvider)?.id ?? null,
+    () => providers.find((p) => p.isDefaultProvider && p.enabled)?.id ?? null,
     [providers]
+  );
+
+  const editingHasApiKey = useMemo(
+    () => Boolean(editingId && providers.find((p) => p.id === editingId)?.apiKey),
+    [editingId, providers]
   );
 
   useEffect(() => {
@@ -512,12 +593,14 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
 
   function resetForm() {
     setEditingId(null);
+    setClearApiKey(false);
     setEditorOpen(false);
     setForm(initialForm());
   }
 
   function openCreate() {
     setEditingId(null);
+    setClearApiKey(false);
     setForm(initialForm());
     setEditorOpen(true);
   }
@@ -554,6 +637,7 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
 
   function openEdit(provider: AiProviderConfig) {
     setEditingId(provider.id);
+    setClearApiKey(false);
     setEditorOpen(true);
     setForm({
       id: provider.id,
@@ -563,7 +647,7 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
       baseUrl: provider.baseUrl,
       apiKey: "",
       enabled: provider.enabled,
-      isDefaultProvider: provider.isDefaultProvider,
+      isDefaultProvider: provider.isDefaultProvider && provider.enabled,
       models: normalizeDefaultModel(provider.models),
     });
   }
@@ -574,12 +658,18 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
     submittingRef.current = true;
 
     try {
-      if (!form.name.trim()) {
+      const trimmedName = form.name.trim();
+      if (!trimmedName) {
         showToast("warning", "请输入供应商名称");
         return;
       }
-      if (!form.baseUrl.trim()) {
+      const trimmedBaseUrl = form.baseUrl.trim();
+      if (!trimmedBaseUrl) {
         showToast("warning", "请输入 Base URL");
+        return;
+      }
+      if (!/^https?:\/\/\S+/i.test(trimmedBaseUrl)) {
+        showToast("warning", "Base URL 格式不正确，必须以 http:// 或 https:// 开头");
         return;
       }
       if (form.models.length === 0) {
@@ -604,21 +694,31 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
         seen.add(key);
       }
 
-      let apiKey = form.apiKey;
-      if (editingId && (apiKey === "" || apiKey === undefined)) {
-        apiKey = providers.find((p) => p.id === editingId)?.apiKey ?? "";
-      } else if (apiKey === undefined) {
-        // 编辑时未修改 API Key，保持原值；新增时未填写 API Key，设为空字符串
+      let apiKey: string;
+      const inputKey = (form.apiKey ?? "").trim();
+      if (editingId && clearApiKey) {
         apiKey = "";
+      } else if (editingId && !inputKey) {
+        apiKey = providers.find((p) => p.id === editingId)?.apiKey ?? "";
       } else {
-        // apiKey 保证为字符串；使用 ?? "" 来满足 TypeScript 类型缩小的要求
-        apiKey = (apiKey ?? "").trim();
+        apiKey = inputKey;
       }
 
+      const effectiveEnabled = form.isDefaultProvider ? true : form.enabled;
+      const effectiveIsDefault = effectiveEnabled ? form.isDefaultProvider : false;
+
       const normalizedModels = normalizeDefaultModel(
-          form.models.map((m) => ({ ...m, model: m.model.trim() }))
+        form.models.map((m) => ({ ...m, model: m.model.trim() }))
       );
-      const provider = createProviderTemplate({ ...form, apiKey, models: normalizedModels });
+      const provider = createProviderTemplate({
+        ...form,
+        name: trimmedName,
+        baseUrl: trimmedBaseUrl,
+        apiKey,
+        enabled: effectiveEnabled,
+        isDefaultProvider: effectiveIsDefault,
+        models: normalizedModels,
+      });
 
       let nextProviders: AiProviderConfig[];
       if (editingId) {
@@ -642,11 +742,7 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
       resetForm(); // 只有确实写成功了才关闭表单
     } catch (e) {
       // Tauri 的错误是纯字符串，不是 Error 实例（CLAUDE.md 硬约束 4）
-      showToast(
-        "error",
-        "保存失败",
-        typeof e === "string" && e ? e : e instanceof Error ? e.message : "配置未写入磁盘，请重试",
-      );
+      showToast("error", "保存失败", errMsg(e, "配置未写入磁盘，请重试"));
       // 刻意不 resetForm：把用户填的内容留在表单里，方便直接重试
     } finally {
       submittingRef.current = false;
@@ -664,21 +760,37 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
       await saveAiProviders(next);
       if (successMessage) showToast("success", successMessage);
     } catch (e) {
-      showToast(
-        "error",
-        "保存失败",
-        typeof e === "string" && e ? e : e instanceof Error ? e.message : "配置未写入磁盘，请重试",
-      );
+      showToast("error", "保存失败", errMsg(e, "配置未写入磁盘，请重试"));
     }
   }
 
-  function handleRemoveProvider(id: string) {
-    void persistProviders(providers.filter((p) => p.id !== id), "已删除供应商");
+  async function handleRemoveProvider(provider: AiProviderConfig) {
+    const ok = await confirmDialog({
+      title: "删除供应商",
+      description: (
+        <>
+          确认删除供应商「<span className="font-medium text-gray-900 dark:text-white">{provider.name}</span>」？其已配置的模型和 API Key 将一并移除。
+        </>
+      ),
+      icon: Trash2,
+      variant: "danger",
+      confirmLabel: "删除",
+    });
+    if (!ok) return;
+    await persistProviders(providers.filter((p) => p.id !== provider.id), "已删除供应商");
   }
 
   function handleToggleProvider(id: string) {
     void persistProviders(
-      providers.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p)),
+      providers.map((p) => {
+        if (p.id !== id) return p;
+        const nextEnabled = !p.enabled;
+        return {
+          ...p,
+          enabled: nextEnabled,
+          isDefaultProvider: nextEnabled ? p.isDefaultProvider : false,
+        };
+      }),
     );
   }
 
@@ -742,13 +854,15 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
               </tr>
             </thead>
             <tbody>
-              {providers.map((provider, idx) => (
-                <tr key={provider.id} className={"border-t border-gray-100" + (idx % 2 === 1 ? " bg-gray-50/50" : "")}>
+              {providers.map((provider, idx) => {
+                const isActiveDefault = provider.isDefaultProvider && provider.enabled;
+                return (
+                <tr key={provider.id} className={"border-t border-gray-100" + (idx % 2 === 1 ? " bg-gray-50 dark:bg-slate-800" : "")}>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2">
                       <span className="font-medium text-gray-800">{provider.name}</span>
-                      {provider.isDefaultProvider && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded-full border border-blue-400 bg-blue-50 text-blue-700">默认</span>
+                      {isActiveDefault && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full border border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-700 dark:bg-blue-950 dark:text-blue-300">默认</span>
                       )}
                     </div>
                     <div className="text-[11px] text-gray-400 mt-0.5 truncate max-w-[220px]" title={provider.baseUrl}>{provider.baseUrl}</div>
@@ -758,7 +872,7 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
                       {provider.models.map((model) => (
                         <span
                           key={model.id}
-                          className={"px-1.5 py-0.5 rounded text-[10px] " + (model.enabled ? "bg-gray-100 text-gray-700" : "bg-gray-50 text-gray-400")}
+                          className={"px-1.5 py-0.5 rounded text-[10px] " + (model.enabled ? "bg-gray-100 text-gray-700 dark:bg-slate-700 dark:text-slate-200" : "bg-gray-50 text-gray-400 dark:bg-slate-800 dark:text-slate-500")}
                         >
                           {model.model}{model.isDefault ? " *" : ""}{model.thinking ? " 🧠" : ""}
                         </span>
@@ -766,56 +880,60 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
                     </div>
                   </td>
                   <td className="px-4 py-3">
-                    <span className={"text-xs " + (provider.apiKey ? "text-emerald-600" : "text-gray-400")}>
+                    <span className={"text-xs " + (provider.apiKey ? "text-emerald-600 dark:text-emerald-400" : "text-gray-400")}>
                       {provider.apiKey ? "已配置" : "未配置"}
                     </span>
                   </td>
                   <td className="px-4 py-3">
-                    <span className={"inline-block text-[10px] px-2 py-0.5 rounded-full border " + (provider.enabled ? "border-emerald-400 bg-emerald-50 text-emerald-700" : "border-gray-300 bg-gray-50 text-gray-500")}>
+                    <span className={"inline-block text-[10px] px-2 py-0.5 rounded-full border " + (provider.enabled ? "border-emerald-400 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "border-gray-300 bg-gray-50 text-gray-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-400")}>
                       {provider.enabled ? "已启用" : "未启用"}
                     </span>
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-end gap-2">
                       <button
-                        className={"px-2 py-1 rounded border text-xs " + (provider.enabled ? "border-green-300 text-green-600" : "border-gray-200 text-gray-500")}
+                        className={"px-2 py-1 rounded border text-xs " + (provider.enabled ? "border-emerald-300 text-emerald-600 dark:border-emerald-700 dark:text-emerald-400" : "border-gray-200 text-gray-500 dark:border-slate-600 dark:text-slate-400")}
                         onClick={() => handleToggleProvider(provider.id)}
                       >
                         {provider.enabled ? "停用" : "启用"}
                       </button>
-                      <button
-                        className={"px-2 py-1 rounded border text-xs " + (provider.isDefaultProvider ? "border-blue-400 text-blue-600" : "border-gray-200 text-gray-500")}
-                        onClick={() => handleSetDefaultProvider(provider.id)}
-                        disabled={!provider.enabled}
-                        title="设为默认供应商，所有AI功能将使用该配置"
-                      >
-                        默认
-                      </button>
-                      <button
-                        className="text-gray-400 hover:text-blue-600"
-                        onClick={() => openEdit(provider)}
-                        title="编辑"
-                      >
-                        <Pencil size={14} />
-                      </button>
-                      <button
-                        className="text-gray-400 hover:text-red-500"
-                        onClick={() => handleRemoveProvider(provider.id)}
-                        title="删除"
-                      >
-                        <X size={14} />
-                      </button>
+                      <Tip label="设为默认供应商" hint="所有 AI 功能将使用该配置">
+                        <button
+                          className={"px-2 py-1 rounded border text-xs disabled:opacity-40 disabled:cursor-not-allowed " + (isActiveDefault ? "border-blue-400 text-blue-600 dark:border-blue-600 dark:text-blue-400" : "border-gray-200 text-gray-500 dark:border-slate-600 dark:text-slate-400")}
+                          onClick={() => handleSetDefaultProvider(provider.id)}
+                          disabled={!provider.enabled}
+                        >
+                          默认
+                        </button>
+                      </Tip>
+                      <Tip label="编辑供应商">
+                        <button
+                          className="p-1 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 rounded"
+                          onClick={() => openEdit(provider)}
+                        >
+                          <Pencil size={14} />
+                        </button>
+                      </Tip>
+                      <Tip label="删除供应商">
+                        <button
+                          className="p-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400 rounded"
+                          onClick={() => handleRemoveProvider(provider)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </Tip>
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
 
       {defaultProviderId === null && providers.length > 0 && (
-        <div className="p-3 bg-amber-50 text-xs text-amber-700 rounded-lg">
+        <div className="p-3 bg-amber-50 text-xs text-amber-700 border border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800 rounded-lg">
           当前尚未设置默认供应商，启用供应商后会自动设为默认。
         </div>
       )}
@@ -825,6 +943,9 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
         title={editingId ? "编辑供应商" : "新增供应商"}
         form={form}
         editingId={editingId}
+        hasExistingApiKey={editingHasApiKey}
+        clearApiKey={clearApiKey}
+        onClearApiKeyChange={setClearApiKey}
         onClose={resetForm}
         onSubmit={handleSaveProvider}
         onProviderTypeChange={handleProviderTypeChange}

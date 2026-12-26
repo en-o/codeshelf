@@ -1,6 +1,7 @@
 import type { ChatStreamMessage, ChatStreamRequest } from "@/services/chat";
 import type { ToolCallAccumulated, StreamCallbacks, TokenUsage } from "@/pages/Chat/hooks/useChatStream";
 import { buildApiTools, executeApiEndpoint, type ApiExecutionResult } from "@/services/api_chat";
+import { errMsg } from "@/utils/errMsg";
 import { mcpClient, type McpCallResult } from "./client";
 
 export const MAX_TOOL_ROUNDS = 10;
@@ -66,6 +67,12 @@ export type StartStreamFn = (
 
 export interface ToolLoopOptions {
   startStream: StartStreamFn;
+  /** 可选：所属会话 ID，透传给 startStream 用于切换会话时隔离流状态 */
+  sessionId?: string;
+  /** 是否开启流式输出，默认 true */
+  stream?: boolean;
+  /** 返回 true 时立即中止循环（避免取消后继续发起工具调用或下一轮 LLM 请求） */
+  isAborted?: () => boolean;
   provider: ToolLoopProvider;
   generation?: ToolLoopGeneration;
   initialMessages: ChatStreamMessage[];
@@ -83,6 +90,8 @@ export interface ToolLoopOptions {
     finishReason?: string;
     usage?: TokenUsage;
   }) => Promise<void> | void;
+  /** 流被主动取消时回调，附带已收到的部分内容 */
+  onCancelled?: (partial: { content: string; thinking: string }) => Promise<void> | void;
   /** 一个 tool_call 执行完成 */
   onToolExecuted?: (turn: {
     call: ToolCallSummary;
@@ -102,23 +111,33 @@ function streamOnce(
   startStream: StartStreamFn,
   request: Omit<ChatStreamRequest, "requestId">,
   onDelta?: (full: string, thinking: string) => void,
+  sessionId?: string,
 ): Promise<{
   content: string;
   thinking: string;
   toolCalls: ToolCallAccumulated[];
   finishReason?: string;
   usage?: TokenUsage;
+  aborted?: boolean;
 }> {
   return new Promise((resolve, reject) => {
     startStream(request, {
+      sessionId,
       onDelta: (full, thinking) => onDelta?.(full, thinking),
       onThinking: () => {},
       onToolCallDelta: () => {},
       onDone: (content, thinking, toolCalls, finishReason, usage) =>
         resolve({ content, thinking, toolCalls, finishReason, usage }),
       onError: (msg) => reject(new Error(msg)),
+      onCancel: (partialContent, partialThinking) =>
+        resolve({
+          content: partialContent,
+          thinking: partialThinking,
+          toolCalls: [],
+          aborted: true,
+        }),
     }).catch((err) => {
-      reject(err instanceof Error ? err : new Error(String(err)));
+      reject(err instanceof Error ? err : new Error(errMsg(err, "启动流式请求失败")));
     });
   });
 }
@@ -134,12 +153,16 @@ export async function runToolLoop(opts: ToolLoopOptions): Promise<void> {
   let messages = [...opts.initialMessages];
 
   for (let round = 0; round < maxRounds; round++) {
+    if (opts.isAborted?.()) return;
     const tools = await opts.toolsBuilder();
+    if (opts.isAborted?.()) return;
+
     let turn;
     {
       const maxStreamRetries = opts.maxStreamRetries ?? MAX_STREAM_RETRIES;
       let attempt = 0;
       for (;;) {
+        if (opts.isAborted?.()) return;
         try {
           turn = await streamOnce(
             opts.startStream,
@@ -149,7 +172,7 @@ export async function runToolLoop(opts: ToolLoopOptions): Promise<void> {
               baseUrl: opts.provider.baseUrl,
               apiKey: opts.provider.apiKey,
               thinking: opts.provider.thinking,
-              stream: true,
+              stream: opts.stream ?? true,
               temperature: opts.generation?.temperature,
               maxTokens: opts.generation?.maxTokens,
               topP: opts.generation?.topP,
@@ -159,21 +182,29 @@ export async function runToolLoop(opts: ToolLoopOptions): Promise<void> {
               tools: tools.length > 0 ? tools : undefined,
             },
             opts.onAssistantDelta,
+            opts.sessionId,
           );
           break;
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          if (opts.isAborted?.()) return;
+          const msg = errMsg(err, "请求失败");
           if (attempt < maxStreamRetries && isTransientStreamError(msg)) {
             attempt++;
             opts.onRetry?.({ round, attempt, error: msg });
             // streamOnce 失败时 onAssistantDelta 尚未产出有效内容，重试会从空缓冲重放，安全
             await sleep(500 * 2 ** (attempt - 1));
+            if (opts.isAborted?.()) return;
             continue;
           }
           opts.onError?.(msg);
           return;
         }
       }
+    }
+
+    if (turn.aborted || opts.isAborted?.()) {
+      await opts.onCancelled?.({ content: turn.content, thinking: turn.thinking });
+      return;
     }
 
     const callSummaries: ToolCallSummary[] = turn.toolCalls
@@ -187,6 +218,8 @@ export async function runToolLoop(opts: ToolLoopOptions): Promise<void> {
       finishReason: turn.finishReason,
       usage: turn.usage,
     });
+
+    if (opts.isAborted?.()) return;
 
     messages = [
       ...messages,
@@ -212,11 +245,14 @@ export async function runToolLoop(opts: ToolLoopOptions): Promise<void> {
     // 并行派发本轮所有 tool_call；结果按原索引装配，保证与 tool_calls 顺序对齐
     const results = await Promise.all(
       callSummaries.map(async (call): Promise<ToolDispatchResult> => {
+        if (opts.isAborted?.()) {
+          return { content: "已取消", isError: true };
+        }
         opts.onToolStart?.({ call });
         try {
           return await opts.dispatch(call);
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = errMsg(err, "工具执行失败");
           return { content: `执行失败: ${msg}`, isError: true, errorMessage: msg };
         }
       }),
@@ -235,8 +271,10 @@ export async function runToolLoop(opts: ToolLoopOptions): Promise<void> {
       ];
       await opts.onToolExecuted?.({ call, result });
     }
+    if (opts.isAborted?.()) return;
   }
 
+  if (opts.isAborted?.()) return;
   opts.onError?.(`已达最大工具循环轮次 ${maxRounds}`);
 }
 
@@ -296,7 +334,7 @@ export async function dispatchViaMcp(call: ToolCallSummary): Promise<ToolDispatc
   try {
     res = await mcpClient.callTool(call.name, args);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = errMsg(err, "MCP 工具调用失败");
     return { content: `执行失败: ${msg}`, isError: true, errorMessage: msg };
   }
   const text = res.content?.[0]?.text ?? "";
@@ -331,7 +369,7 @@ export async function buildDirectTools(endpointIds: string[]): Promise<{
     try {
       r = await executeApiEndpoint(endpointId, call.arguments || "{}");
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = errMsg(err, "接口执行失败");
       return { content: `执行失败: ${msg}`, isError: true, errorMessage: msg };
     }
     return {

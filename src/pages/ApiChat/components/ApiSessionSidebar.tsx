@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { ChevronsLeft, ChevronsRight, Edit2, Pin, Plus, Search, Trash2 } from "lucide-react";
+import { ChevronsLeft, ChevronsRight, ListPlus, Pencil, Pin, Plus, Search, Trash2 } from "lucide-react";
+import { Tip } from "@/components/ui";
 import type { ApiChatSessionSummary } from "@/types";
 
 interface ApiSessionSidebarProps {
@@ -32,28 +33,37 @@ export function ApiSessionSidebar({
   const [query, setQuery] = useState("");
 
   const filtered = useMemo(() => {
-    if (!query.trim()) return sessions;
-    const q = query.toLowerCase();
-    return sessions.filter((s) => s.title.toLowerCase().includes(q));
+    const q = query.trim().toLowerCase();
+    const list = q
+      ? sessions.filter((s) => s.title.toLowerCase().includes(q))
+      : sessions;
+    return [...list].sort((a, b) => {
+      const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+      if (pinDiff !== 0) return pinDiff;
+      if (a.updatedAt === b.updatedAt) return 0;
+      return (a.updatedAt || "") < (b.updatedAt || "") ? 1 : -1;
+    });
   }, [sessions, query]);
 
   if (collapsed) {
     return (
       <aside className="w-12 flex-shrink-0 border-r border-gray-200 py-3 flex flex-col items-center gap-2 bg-white">
-        <button
-          className="p-1.5 text-gray-500 rounded-lg hover:bg-gray-100"
-          onClick={onToggleCollapsed}
-          title="展开会话列表"
-        >
-          <ChevronsRight size={16} />
-        </button>
-        <button
-          className="p-1.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600"
-          onClick={onCreate}
-          title="新建接口对话"
-        >
-          <Plus size={14} />
-        </button>
+        <Tip label="展开会话列表">
+          <button
+            className="p-1.5 text-gray-500 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-700"
+            onClick={onToggleCollapsed}
+          >
+            <ChevronsRight size={16} />
+          </button>
+        </Tip>
+        <Tip label="新建接口对话">
+          <button
+            className="p-1.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600"
+            onClick={onCreate}
+          >
+            <Plus size={14} />
+          </button>
+        </Tip>
       </aside>
     );
   }
@@ -62,17 +72,18 @@ export function ApiSessionSidebar({
     <aside className="w-72 flex-shrink-0 border-r border-gray-200 p-4 space-y-3 flex flex-col overflow-hidden bg-white">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1">
-          <button
-            className="p-1 text-gray-500 rounded hover:bg-gray-100"
-            onClick={onToggleCollapsed}
-            title="收起会话列表"
-          >
-            <ChevronsLeft size={14} />
-          </button>
+          <Tip label="收起会话列表">
+            <button
+              className="p-1 text-gray-500 rounded hover:bg-gray-100 dark:hover:bg-slate-700"
+              onClick={onToggleCollapsed}
+            >
+              <ChevronsLeft size={14} />
+            </button>
+          </Tip>
           <div className="text-sm font-semibold">接口对话</div>
         </div>
         <button
-          className="px-2 py-1 text-xs bg-blue-500 text-white rounded-lg flex items-center gap-1"
+          className="px-2 py-1 text-xs bg-blue-500 text-white rounded-lg hover:bg-blue-600 flex items-center gap-1"
           onClick={onCreate}
           title="新建接口对话"
         >
@@ -104,48 +115,52 @@ export function ApiSessionSidebar({
             key={s.id}
             className={`group border rounded-lg p-2 cursor-pointer text-xs ${
               activeSessionId === s.id
-                ? "border-blue-400 bg-blue-50"
-                : "border-gray-200 hover:bg-gray-50"
+                ? "border-blue-400 dark:border-blue-600 bg-blue-50 dark:bg-blue-950"
+                : "border-gray-200 hover:bg-gray-50 dark:hover:bg-slate-800"
             }`}
             onClick={() => onSelect(s.id)}
           >
             <div className="flex items-center gap-1 mb-1">
-              {s.pinned && <Pin size={10} className="text-blue-500 fill-blue-500" />}
+              {s.pinned && <Pin size={10} className="text-blue-500 fill-blue-500 flex-shrink-0" />}
               <span className="flex-1 truncate" title={s.title}>{s.title}</span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-gray-400 text-[10px]">
                 {s.messageCount} 条 · {s.endpointCount} 接口
               </span>
-              <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100">
-                <button
-                  className="text-gray-400 hover:text-blue-500"
-                  onClick={(e) => { e.stopPropagation(); onEditEndpoints(s); }}
-                  title="修改绑定接口"
-                >
-                  <Edit2 size={10} />
-                </button>
-                <button
-                  className="text-gray-400 hover:text-blue-500"
-                  onClick={(e) => { e.stopPropagation(); onTogglePin(s); }}
-                  title={s.pinned ? "取消置顶" : "置顶"}
-                >
-                  <Pin size={10} />
-                </button>
-                <button
-                  className="text-gray-400 hover:text-blue-500"
-                  onClick={(e) => { e.stopPropagation(); onRename(s); }}
-                  title="重命名"
-                >
-                  ✎
-                </button>
-                <button
-                  className="text-gray-400 hover:text-red-500"
-                  onClick={(e) => { e.stopPropagation(); onDelete(s); }}
-                  title="删除"
-                >
-                  <Trash2 size={10} />
-                </button>
+              <div className="flex items-center gap-1.5 opacity-0 group-hover:opacity-100">
+                <Tip label="修改绑定接口">
+                  <button
+                    className="text-gray-400 hover:text-blue-500"
+                    onClick={(e) => { e.stopPropagation(); onEditEndpoints(s); }}
+                  >
+                    <ListPlus size={11} />
+                  </button>
+                </Tip>
+                <Tip label={s.pinned ? "取消置顶" : "置顶"}>
+                  <button
+                    className="text-gray-400 hover:text-blue-500"
+                    onClick={(e) => { e.stopPropagation(); onTogglePin(s); }}
+                  >
+                    <Pin size={11} />
+                  </button>
+                </Tip>
+                <Tip label="重命名">
+                  <button
+                    className="text-gray-400 hover:text-blue-500"
+                    onClick={(e) => { e.stopPropagation(); onRename(s); }}
+                  >
+                    <Pencil size={11} />
+                  </button>
+                </Tip>
+                <Tip label="删除">
+                  <button
+                    className="text-gray-400 hover:text-red-500"
+                    onClick={(e) => { e.stopPropagation(); onDelete(s); }}
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </Tip>
               </div>
             </div>
           </div>

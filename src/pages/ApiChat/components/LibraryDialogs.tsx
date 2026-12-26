@@ -64,7 +64,7 @@ export function LibraryDeleteConfirmDialog({
         </div>
         <div className="flex justify-end gap-2 px-4 py-3 border-t border-gray-200">
           <button
-            className="px-3 py-1.5 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50"
+            className="px-3 py-1.5 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 dark:hover:bg-slate-800"
             onClick={onCancel}
           >
             取消
@@ -109,7 +109,7 @@ export function LibraryDocumentImportChoice({ onClose, onPickLocal, onPickUrl }:
         </div>
         <div className="p-4 grid gap-2">
           <button
-            className="w-full text-left px-3 py-3 rounded-lg border border-gray-200 hover:border-blue-300 hover:bg-blue-50 transition-colors flex items-center gap-3"
+            className="w-full text-left px-3 py-3 rounded-lg border border-gray-200 hover:border-blue-300 dark:hover:border-blue-700 hover:bg-blue-50 dark:hover:bg-blue-950 transition-colors flex items-center gap-3"
             onClick={onPickLocal}
           >
             <FileUp size={18} className="text-blue-500" />
@@ -119,7 +119,7 @@ export function LibraryDocumentImportChoice({ onClose, onPickLocal, onPickUrl }:
             </div>
           </button>
           <button
-            className="w-full text-left px-3 py-3 rounded-lg border border-gray-200 hover:border-blue-300 hover:bg-blue-50 transition-colors flex items-center gap-3"
+            className="w-full text-left px-3 py-3 rounded-lg border border-gray-200 hover:border-blue-300 dark:hover:border-blue-700 hover:bg-blue-50 dark:hover:bg-blue-950 transition-colors flex items-center gap-3"
             onClick={onPickUrl}
           >
             <Link size={18} className="text-blue-500" />
@@ -175,6 +175,7 @@ export function LibraryDocumentImportUrl({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === "Enter" && !loading) onSubmit();
             }}
           />
@@ -182,7 +183,7 @@ export function LibraryDocumentImportUrl({
         </div>
         <div className="flex justify-end gap-2 px-4 py-3 border-t border-gray-200">
           <button
-            className="px-3 py-1.5 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50"
+            className="px-3 py-1.5 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 dark:hover:bg-slate-800"
             onClick={onClose}
           >
             取消

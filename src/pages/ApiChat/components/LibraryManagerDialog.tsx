@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, Edit2, FileUp, Plus, Trash2, Upload, X } from "lucide-react";
+import { Download, Edit2, FileUp, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { showToast } from "@/components/ui";
 import type { ApiEndpoint, ApiGroup } from "@/types";
 import {
@@ -37,6 +37,23 @@ type EditingGroup = { kind: "group"; data?: ApiGroup };
 type EditingEndpoint = { kind: "endpoint"; data?: ApiEndpoint };
 type Editing = EditingGroup | EditingEndpoint | null;
 
+const METHOD_FILTERS = ["ALL", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"] as const;
+
+function methodBadgeClass(method: string): string {
+  switch (method.toUpperCase()) {
+    case "GET":
+      return "bg-green-100 dark:bg-green-950 text-green-700 dark:text-green-300";
+    case "DELETE":
+      return "bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300";
+    case "HEAD":
+    case "OPTIONS":
+    case "TRACE":
+      return "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300";
+    default:
+      return "bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300";
+  }
+}
+
 function normalizeKey(value: string): string {
   return value.trim().toLowerCase();
 }
@@ -53,6 +70,8 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
   const [importDraft, setImportDraft] = useState<ImportDraft | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [selectedEndpointIds, setSelectedEndpointIds] = useState<Set<string>>(new Set());
+  const [searchQuery, setSearchQuery] = useState("");
+  const [methodFilter, setMethodFilter] = useState<string>("ALL");
 
   async function reload() {
     setLoading(true);
@@ -78,14 +97,32 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
       setImportDraft(null);
       setPendingDelete(null);
       setSelectedEndpointIds(new Set());
+      setSearchQuery("");
+      setMethodFilter("ALL");
     }
   }, [open]);
 
   const filteredEndpoints = useMemo(() => {
-    if (activeGroupId === "__all__") return endpoints;
-    if (activeGroupId === "__orphan__") return endpoints.filter((e) => !e.groupId);
-    return endpoints.filter((e) => e.groupId === activeGroupId);
-  }, [endpoints, activeGroupId]);
+    let list = endpoints;
+    if (activeGroupId === "__orphan__") {
+      list = list.filter((e) => !e.groupId);
+    } else if (activeGroupId !== "__all__") {
+      list = list.filter((e) => e.groupId === activeGroupId);
+    }
+    if (methodFilter !== "ALL") {
+      list = list.filter((e) => e.method.toUpperCase() === methodFilter);
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (e) =>
+          e.name.toLowerCase().includes(q) ||
+          e.url.toLowerCase().includes(q) ||
+          (e.description ?? "").toLowerCase().includes(q),
+      );
+    }
+    return list;
+  }, [endpoints, activeGroupId, methodFilter, searchQuery]);
 
   useEffect(() => {
     setSelectedEndpointIds((prev) => {
@@ -141,19 +178,38 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
     setImportDraft((draft) => {
       if (!draft) return draft;
       const selectedGroupIds = new Set(draft.selectedGroupIds);
-      if (selectedGroupIds.has(groupId)) selectedGroupIds.delete(groupId);
-      else selectedGroupIds.add(groupId);
-      return { ...draft, selectedGroupIds };
+      const selectedEndpointIds = new Set(draft.selectedEndpointIds);
+      const groupEndpoints = draft.endpoints.filter((ep) => ep.groupId === groupId);
+      if (selectedGroupIds.has(groupId)) {
+        selectedGroupIds.delete(groupId);
+        for (const ep of groupEndpoints) selectedEndpointIds.delete(ep.id);
+      } else {
+        selectedGroupIds.add(groupId);
+        for (const ep of groupEndpoints) selectedEndpointIds.add(ep.id);
+      }
+      return { ...draft, selectedGroupIds, selectedEndpointIds };
     });
   }
 
   function toggleImportEndpoint(endpointId: string) {
     setImportDraft((draft) => {
       if (!draft) return draft;
+      const selectedGroupIds = new Set(draft.selectedGroupIds);
       const selectedEndpointIds = new Set(draft.selectedEndpointIds);
-      if (selectedEndpointIds.has(endpointId)) selectedEndpointIds.delete(endpointId);
-      else selectedEndpointIds.add(endpointId);
-      return { ...draft, selectedEndpointIds };
+      const target = draft.endpoints.find((ep) => ep.id === endpointId);
+      if (selectedEndpointIds.has(endpointId)) {
+        selectedEndpointIds.delete(endpointId);
+        if (target?.groupId) {
+          const hasRemaining = draft.endpoints.some(
+            (ep) => ep.groupId === target.groupId && selectedEndpointIds.has(ep.id),
+          );
+          if (!hasRemaining) selectedGroupIds.delete(target.groupId);
+        }
+      } else {
+        selectedEndpointIds.add(endpointId);
+        if (target?.groupId) selectedGroupIds.add(target.groupId);
+      }
+      return { ...draft, selectedGroupIds, selectedEndpointIds };
     });
   }
 
@@ -201,15 +257,36 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
 
   async function confirmDelete() {
     if (!pendingDelete) return;
+    setLoading(true);
     try {
       if (pendingDelete.kind === "group") {
-        await deleteApiGroup(pendingDelete.data.id);
+        const deletedGroupId = pendingDelete.data.id;
+        await deleteApiGroup(deletedGroupId);
+        if (activeGroupId === deletedGroupId) setActiveGroupId("__all__");
+        setEditing((prev) => {
+          if (!prev) return null;
+          if (prev.kind === "group" && prev.data?.id === deletedGroupId) return null;
+          if (prev.kind === "endpoint" && prev.data?.groupId === deletedGroupId) {
+            return { kind: "endpoint", data: { ...prev.data, groupId: undefined } };
+          }
+          return prev;
+        });
       } else if (pendingDelete.kind === "endpoint") {
-        await deleteApiEndpoint(pendingDelete.data.id);
+        const deletedId = pendingDelete.data.id;
+        await deleteApiEndpoint(deletedId);
+        setEditing((prev) =>
+          prev?.kind === "endpoint" && prev.data?.id === deletedId ? null : prev,
+        );
       } else {
+        const deletedIds = new Set(pendingDelete.data.map((ep) => ep.id));
         for (const ep of pendingDelete.data) {
           await deleteApiEndpoint(ep.id);
         }
+        setEditing((prev) =>
+          prev?.kind === "endpoint" && prev.data?.id && deletedIds.has(prev.data.id)
+            ? null
+            : prev,
+        );
       }
       setPendingDelete(null);
       setSelectedEndpointIds(new Set());
@@ -217,6 +294,8 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
       onChanged?.();
     } catch (err) {
       showToast("error", errMsg(err, "删除失败"));
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -312,7 +391,7 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
         } catch (err) {
           showToast(
             "error",
-            `导入分组「${g.name}」失败：${err instanceof Error ? err.message : String(err)}`,
+            `导入分组「${g.name}」失败：${errMsg(err, "未知错误")}`,
           );
         }
       }
@@ -335,7 +414,7 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
         } catch (err) {
           showToast(
             "error",
-            `导入接口「${ep.name}」失败：${err instanceof Error ? err.message : String(err)}`,
+            `导入接口「${ep.name}」失败：${errMsg(err, "未知错误")}`,
           );
         }
       }
@@ -408,7 +487,7 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
           <div className="text-sm font-semibold">📚 接口库管理</div>
           <div className="flex items-center gap-1">
             <button
-              className="px-2 py-1 text-xs border border-gray-200 rounded text-gray-600 hover:bg-gray-50 flex items-center gap-1 disabled:opacity-50"
+              className="px-2 py-1 text-xs border border-gray-200 rounded text-gray-600 hover:bg-gray-50 dark:hover:bg-slate-800 flex items-center gap-1 disabled:opacity-50"
               onClick={handleImport}
               disabled={loading}
               title="从 JSON 文件导入（按 ID 合并，同 ID 将覆盖）"
@@ -416,7 +495,7 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
               <Upload size={12} /> 导入备份
             </button>
             <button
-              className="px-2 py-1 text-xs border border-gray-200 rounded text-gray-600 hover:bg-gray-50 flex items-center gap-1 disabled:opacity-50"
+              className="px-2 py-1 text-xs border border-gray-200 rounded text-gray-600 hover:bg-gray-50 dark:hover:bg-slate-800 flex items-center gap-1 disabled:opacity-50"
               onClick={() => setDocumentImportChoiceOpen(true)}
               disabled={loading}
               title="导入 OpenAPI 3.0/3.1、Swagger 2.0 或 Apifox 导出的 JSON/YAML 文档"
@@ -424,7 +503,7 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
               <FileUp size={12} /> 导入文档
             </button>
             <button
-              className="px-2 py-1 text-xs border border-gray-200 rounded text-gray-600 hover:bg-gray-50 flex items-center gap-1 disabled:opacity-50"
+              className="px-2 py-1 text-xs border border-gray-200 rounded text-gray-600 hover:bg-gray-50 dark:hover:bg-slate-800 flex items-center gap-1 disabled:opacity-50"
               onClick={handleExport}
               disabled={loading || (groups.length === 0 && endpoints.length === 0)}
               title="导出为 JSON（⚠️ 包含鉴权凭据，请妥善保管）"
@@ -451,13 +530,21 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
             </div>
             <div className="flex-1 overflow-auto px-2 pb-2 space-y-1 text-xs">
               <button
-                className={`w-full text-left px-2 py-1.5 rounded ${activeGroupId === "__all__" ? "bg-blue-50 text-blue-600" : "hover:bg-gray-50"}`}
+                className={`w-full text-left px-2 py-1.5 rounded ${
+                  activeGroupId === "__all__"
+                    ? "bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-300"
+                    : "hover:bg-gray-50 dark:hover:bg-slate-800"
+                }`}
                 onClick={() => setActiveGroupId("__all__")}
               >
                 全部接口（{endpoints.length}）
               </button>
               <button
-                className={`w-full text-left px-2 py-1.5 rounded ${activeGroupId === "__orphan__" ? "bg-blue-50 text-blue-600" : "hover:bg-gray-50"}`}
+                className={`w-full text-left px-2 py-1.5 rounded ${
+                  activeGroupId === "__orphan__"
+                    ? "bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-300"
+                    : "hover:bg-gray-50 dark:hover:bg-slate-800"
+                }`}
                 onClick={() => setActiveGroupId("__orphan__")}
               >
                 独立接口（{endpoints.filter((e) => !e.groupId).length}）
@@ -466,7 +553,11 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
               {groups.map((g) => (
                 <div
                   key={g.id}
-                  className={`group flex items-center gap-1 px-2 py-1.5 rounded cursor-pointer ${activeGroupId === g.id ? "bg-blue-50 text-blue-600" : "hover:bg-gray-50"}`}
+                  className={`group flex items-center gap-1 px-2 py-1.5 rounded cursor-pointer ${
+                    activeGroupId === g.id
+                      ? "bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-300"
+                      : "hover:bg-gray-50 dark:hover:bg-slate-800"
+                  }`}
                   onClick={() => setActiveGroupId(g.id)}
                 >
                   <span className="flex-1 truncate" title={g.name}>{g.name}</span>
@@ -532,61 +623,91 @@ export function LibraryManagerDialog({ open, onClose, onChanged }: LibraryManage
             </div>
 
             <div className="flex-1 flex min-h-0">
-              <div className="w-[46%] border-r border-gray-200 overflow-auto">
-                {filteredEndpoints.length > 0 && (
-                  <label className="flex items-center gap-2 px-3 py-2 text-xs border-b border-gray-100 bg-gray-50 text-gray-600 cursor-pointer">
+              <div className="w-[46%] border-r border-gray-200 flex flex-col min-h-0">
+                <div className="px-2.5 py-2 border-b border-gray-100 flex items-center gap-1.5">
+                  <div className="relative flex-1 min-w-0">
+                    <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
                     <input
-                      type="checkbox"
-                      checked={filteredEndpoints.every((ep) => selectedEndpointIds.has(ep.id))}
-                      onChange={toggleAllVisibleEndpoints}
+                      className="w-full pl-6 pr-6 py-1 text-xs border border-gray-200 rounded outline-none focus:border-blue-400"
+                      placeholder="搜索名称 / URL..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
                     />
-                    <span>全选当前列表</span>
-                  </label>
-                )}
-                {filteredEndpoints.map((ep) => (
-                  <div
-                    key={ep.id}
-                    className={`group flex items-center gap-2 px-3 py-2 text-xs border-b border-gray-100 cursor-pointer ${
-                      editing?.kind === "endpoint" && editing.data?.id === ep.id ? "bg-blue-50" : "hover:bg-gray-50"
-                    }`}
-                    onClick={() => setEditing({ kind: "endpoint", data: ep })}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedEndpointIds.has(ep.id)}
-                      onChange={() => toggleEndpointSelection(ep.id)}
-                      onClick={(e) => e.stopPropagation()}
-                    />
-                    <span
-                      className={`font-mono px-1.5 py-0.5 rounded text-[10px] ${
-                        ep.method === "GET"
-                          ? "bg-green-100 text-green-700"
-                          : ep.method === "DELETE"
-                          ? "bg-red-100 text-red-700"
-                          : "bg-blue-100 text-blue-700"
-                      }`}
-                    >
-                      {ep.method}
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <div className="truncate">{ep.name}</div>
-                      <div className="truncate text-gray-400 font-mono text-[10px]">{ep.url}</div>
-                    </div>
-                    <button
-                      className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-red-500"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setPendingDelete({ kind: "endpoint", data: ep });
-                      }}
-                      title="删除"
-                    >
-                      <Trash2 size={11} />
-                    </button>
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                        onClick={() => setSearchQuery("")}
+                        title="清空搜索"
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
                   </div>
-                ))}
-                {!loading && filteredEndpoints.length === 0 && (
-                  <div className="p-4 text-gray-400 text-xs">暂无接口</div>
-                )}
+                  <select
+                    className="px-1.5 py-1 text-xs border border-gray-200 rounded"
+                    value={methodFilter}
+                    onChange={(e) => setMethodFilter(e.target.value)}
+                  >
+                    {METHOD_FILTERS.map((m) => (
+                      <option key={m} value={m}>
+                        {m === "ALL" ? "全部" : m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex-1 overflow-auto">
+                  {filteredEndpoints.length > 0 && (
+                    <label className="flex items-center gap-2 px-3 py-2 text-xs border-b border-gray-100 bg-gray-50 text-gray-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={filteredEndpoints.every((ep) => selectedEndpointIds.has(ep.id))}
+                        onChange={toggleAllVisibleEndpoints}
+                      />
+                      <span>全选当前列表</span>
+                    </label>
+                  )}
+                  {filteredEndpoints.map((ep) => (
+                    <div
+                      key={ep.id}
+                      className={`group flex items-center gap-2 px-3 py-2 text-xs border-b border-gray-100 cursor-pointer ${
+                        editing?.kind === "endpoint" && editing.data?.id === ep.id
+                          ? "bg-blue-50 dark:bg-blue-950"
+                          : "hover:bg-gray-50 dark:hover:bg-slate-800"
+                      }`}
+                      onClick={() => setEditing({ kind: "endpoint", data: ep })}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedEndpointIds.has(ep.id)}
+                        onChange={() => toggleEndpointSelection(ep.id)}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                      <span className={`font-mono px-1.5 py-0.5 rounded text-[10px] ${methodBadgeClass(ep.method)}`}>
+                        {ep.method}
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="truncate">{ep.name}</div>
+                        <div className="truncate text-gray-400 font-mono text-[10px]">{ep.url}</div>
+                      </div>
+                      <button
+                        className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-red-500"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPendingDelete({ kind: "endpoint", data: ep });
+                        }}
+                        title="删除"
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  ))}
+                  {!loading && filteredEndpoints.length === 0 && (
+                    <div className="p-4 text-gray-400 text-xs">
+                      {searchQuery.trim() || methodFilter !== "ALL" ? "无匹配的接口" : "暂无接口"}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="flex-1 overflow-auto p-4 min-w-0">

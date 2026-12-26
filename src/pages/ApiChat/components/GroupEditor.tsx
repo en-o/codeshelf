@@ -79,7 +79,7 @@ export function GroupEditor({ initial, onCancel, onSave }: GroupEditorProps) {
       </div>
 
       <div className="flex justify-end gap-2 pt-2">
-        <button className="px-3 py-1.5 border border-gray-200 rounded-lg" onClick={onCancel}>
+        <button className="px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-800" onClick={onCancel}>
           取消
         </button>
         <button

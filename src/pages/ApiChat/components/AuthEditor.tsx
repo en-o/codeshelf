@@ -1,3 +1,5 @@
+import { useEffect, useMemo, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import type { ApiAuthConfig, SessionInject } from "@/types";
 
 interface AuthEditorProps {
@@ -39,6 +41,24 @@ function buildDefault(type: ApiAuthConfig["type"]): ApiAuthConfig {
 }
 
 export function AuthEditor({ value, onChange, disabled, inheritLabel }: AuthEditorProps) {
+  const [showSecret, setShowSecret] = useState(false);
+
+  useEffect(() => {
+    setShowSecret(false);
+  }, [value.type]);
+
+  const credentialsJsonError = useMemo(() => {
+    if (value.type !== "session") return null;
+    const raw = value.credentialsJson.trim();
+    if (!raw) return "登录 body 不能为空，请输入合法 JSON";
+    try {
+      JSON.parse(raw);
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  }, [value]);
+
   const set = (next: ApiAuthConfig) => onChange(next);
 
   return (
@@ -62,13 +82,25 @@ export function AuthEditor({ value, onChange, disabled, inheritLabel }: AuthEdit
       {value.type === "bearer" && (
         <div className="flex items-center gap-2">
           <span className="text-gray-600 w-14">Token</span>
-          <input
-            className="flex-1 px-2 py-1 border border-gray-200 rounded font-mono"
-            placeholder="your access token"
-            value={value.token}
-            onChange={(e) => set({ ...value, token: e.target.value })}
-            disabled={disabled}
-          />
+          <div className="relative flex-1">
+            <input
+              type={showSecret ? "text" : "password"}
+              className="w-full px-2 py-1 pr-7 border border-gray-200 rounded font-mono"
+              placeholder="your access token"
+              value={value.token}
+              onChange={(e) => set({ ...value, token: e.target.value })}
+              disabled={disabled}
+            />
+            <button
+              type="button"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+              onClick={() => setShowSecret((v) => !v)}
+              title={showSecret ? "隐藏 Token" : "显示 Token"}
+              disabled={disabled}
+            >
+              {showSecret ? <EyeOff size={13} /> : <Eye size={13} />}
+            </button>
+          </div>
         </div>
       )}
 
@@ -85,13 +117,24 @@ export function AuthEditor({ value, onChange, disabled, inheritLabel }: AuthEdit
           </div>
           <div className="flex items-center gap-2">
             <span className="text-gray-600 w-14">密码</span>
-            <input
-              type="password"
-              className="flex-1 px-2 py-1 border border-gray-200 rounded"
-              value={value.password}
-              onChange={(e) => set({ ...value, password: e.target.value })}
-              disabled={disabled}
-            />
+            <div className="relative flex-1">
+              <input
+                type={showSecret ? "text" : "password"}
+                className="w-full px-2 py-1 pr-7 border border-gray-200 rounded"
+                value={value.password}
+                onChange={(e) => set({ ...value, password: e.target.value })}
+                disabled={disabled}
+              />
+              <button
+                type="button"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                onClick={() => setShowSecret((v) => !v)}
+                title={showSecret ? "隐藏密码" : "显示密码"}
+                disabled={disabled}
+              >
+                {showSecret ? <EyeOff size={13} /> : <Eye size={13} />}
+              </button>
+            </div>
           </div>
         </>
       )}
@@ -109,12 +152,24 @@ export function AuthEditor({ value, onChange, disabled, inheritLabel }: AuthEdit
           </div>
           <div className="flex items-center gap-2">
             <span className="text-gray-600 w-14">值</span>
-            <input
-              className="flex-1 px-2 py-1 border border-gray-200 rounded font-mono"
-              value={value.value}
-              onChange={(e) => set({ ...value, value: e.target.value })}
-              disabled={disabled}
-            />
+            <div className="relative flex-1">
+              <input
+                type={showSecret ? "text" : "password"}
+                className="w-full px-2 py-1 pr-7 border border-gray-200 rounded font-mono"
+                value={value.value}
+                onChange={(e) => set({ ...value, value: e.target.value })}
+                disabled={disabled}
+              />
+              <button
+                type="button"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                onClick={() => setShowSecret((v) => !v)}
+                title={showSecret ? "隐藏值" : "显示值"}
+                disabled={disabled}
+              >
+                {showSecret ? <EyeOff size={13} /> : <Eye size={13} />}
+              </button>
+            </div>
           </div>
         </>
       )}
@@ -145,11 +200,20 @@ export function AuthEditor({ value, onChange, disabled, inheritLabel }: AuthEdit
             <div className="text-gray-600 mb-1">登录 body（JSON）</div>
             <textarea
               rows={3}
-              className="w-full px-2 py-1 border border-gray-200 rounded font-mono"
+              className={`w-full px-2 py-1 border rounded font-mono ${
+                credentialsJsonError
+                  ? "border-red-400 dark:border-red-500"
+                  : "border-gray-200"
+              }`}
               value={value.credentialsJson}
               onChange={(e) => set({ ...value, credentialsJson: e.target.value })}
               disabled={disabled}
             />
+            {credentialsJsonError && (
+              <div className="text-[11px] text-red-500 dark:text-red-400 mt-1">
+                JSON 无效：{credentialsJsonError}
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <span className="text-gray-600 w-20">注入方式</span>

@@ -7,6 +7,21 @@ import type { ApiEndpoint, ApiGroup } from "@/types";
 
 type ImportStrategy = "overwrite" | "ignore";
 
+function methodBadgeClass(method: string): string {
+  switch (method.toUpperCase()) {
+    case "GET":
+      return "bg-green-100 dark:bg-green-950 text-green-700 dark:text-green-300";
+    case "DELETE":
+      return "bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300";
+    case "HEAD":
+    case "OPTIONS":
+    case "TRACE":
+      return "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300";
+    default:
+      return "bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300";
+  }
+}
+
 export interface ImportDraft {
   title: string;
   groups: ApiGroup[];
@@ -110,7 +125,9 @@ export function LibraryImportDraftDialog({
                   <label
                     key={g.id}
                     className={`block rounded border px-2 py-2 text-xs cursor-pointer ${
-                      selected ? "border-blue-200 bg-blue-50" : "border-gray-200 hover:bg-gray-50"
+                      selected
+                        ? "border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950"
+                        : "border-gray-200 hover:bg-gray-50 dark:hover:bg-slate-800"
                     }`}
                   >
                     <div className="flex items-center gap-2">
@@ -124,9 +141,9 @@ export function LibraryImportDraftDialog({
                     </div>
                     <div className="mt-1 flex items-center gap-2 pl-5">
                       {conflict ? (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">已有</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">已有</span>
                       ) : (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-green-100 text-green-700">新增</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-green-100 dark:bg-green-950 text-green-700 dark:text-green-300">新增</span>
                       )}
                       <span className="truncate text-[10px] text-gray-400" title={g.baseUrl}>{g.baseUrl || "未设置 Base URL"}</span>
                     </div>
@@ -147,7 +164,7 @@ export function LibraryImportDraftDialog({
                   <label
                     key={ep.id}
                     className={`flex items-center gap-2 px-3 py-2 text-xs border-b border-gray-100 cursor-pointer ${
-                      selected ? "bg-blue-50" : "hover:bg-gray-50"
+                      selected ? "bg-blue-50 dark:bg-blue-950" : "hover:bg-gray-50 dark:hover:bg-slate-800"
                     }`}
                   >
                     <input
@@ -155,15 +172,7 @@ export function LibraryImportDraftDialog({
                       checked={selected}
                       onChange={() => onToggleEndpoint(ep.id)}
                     />
-                    <span
-                      className={`font-mono px-1.5 py-0.5 rounded text-[10px] ${
-                        ep.method === "GET"
-                          ? "bg-green-100 text-green-700"
-                          : ep.method === "DELETE"
-                            ? "bg-red-100 text-red-700"
-                            : "bg-blue-100 text-blue-700"
-                      }`}
-                    >
+                    <span className={`font-mono px-1.5 py-0.5 rounded text-[10px] ${methodBadgeClass(ep.method)}`}>
                       {ep.method}
                     </span>
                     <div className="min-w-0 flex-1">
@@ -172,9 +181,9 @@ export function LibraryImportDraftDialog({
                     </div>
                     <span className="max-w-[120px] truncate text-[10px] text-gray-400" title={groupName}>{groupName}</span>
                     {conflict ? (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">已有</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">已有</span>
                     ) : (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-green-100 text-green-700">新增</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-green-100 dark:bg-green-950 text-green-700 dark:text-green-300">新增</span>
                     )}
                   </label>
                 );
@@ -185,7 +194,7 @@ export function LibraryImportDraftDialog({
 
         <div className="flex justify-end gap-2 px-4 py-3 border-t border-gray-200">
           <button
-            className="px-3 py-1.5 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50"
+            className="px-3 py-1.5 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50 dark:hover:bg-slate-800"
             onClick={onClose}
           >
             取消

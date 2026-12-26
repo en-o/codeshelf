@@ -4,6 +4,7 @@ import { AiProviderSettings, type AiProviderSettingsHandle } from "@/pages/Setti
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { PageHeader } from "@/components/common";
+import { Tip } from "@/components/ui";
 import { ChatOverlay } from "./components/ChatOverlay";
 
 export function AiProvidersPage() {
@@ -38,17 +39,18 @@ export function AiProvidersPage() {
         }
       />
 
-      <div className="p-5" style={{ marginTop: "0px" }}>
+      <div className="p-5 pb-20" style={{ marginTop: "0px" }}>
         <AiProviderSettings ref={settingsRef} />
       </div>
 
-      <button
-        className="fixed bottom-6 right-6 w-12 h-12 rounded-full bg-blue-500 text-white shadow-lg flex items-center justify-center"
-        onClick={() => setShowChat(true)}
-        title="验证聊天"
-      >
-        <MessageSquare size={18} />
-      </button>
+      <Tip label="验证聊天" hint="快速测试当前配置的模型对话">
+        <button
+          className="fixed bottom-6 right-6 w-12 h-12 rounded-full bg-blue-500 hover:bg-blue-600 text-white shadow-lg flex items-center justify-center transition-colors"
+          onClick={() => setShowChat(true)}
+        >
+          <MessageSquare size={18} />
+        </button>
+      </Tip>
 
       {showChat && (
         <ChatOverlay

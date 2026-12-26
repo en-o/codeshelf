@@ -72,7 +72,8 @@ export async function collectFilesFromDir(
             const pattern = filenamePattern.toLowerCase();
             const name = entry.name.toLowerCase();
             if (pattern.includes("*")) {
-              const regex = new RegExp("^" + pattern.replace(/\./g, "\\.").replace(/\*/g, ".*") + "$");
+              const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+              const regex = new RegExp("^" + escaped + "$");
               if (regex.test(name)) result.push(fullPath);
             } else {
               if (name.includes(pattern)) result.push(fullPath);

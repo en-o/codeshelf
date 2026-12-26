@@ -3,8 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { Trash2, X } from "lucide-react";
 import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
 import { readTextFile } from "@tauri-apps/plugin-fs";
-import { showToast } from "@/components/ui";
+import { showToast, Tip } from "@/components/ui";
 import { useConfirm } from "@/components/common";
+import { errMsg } from "@/utils/errMsg";
 import {
   chatCancel,
   chatStream,
@@ -74,13 +75,31 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
   const isConfigured = Boolean(selected);
   const confirmDialog = useConfirm();
 
+  function resetStreamState() {
+    setStreaming(false);
+    streamingRef.current = false;
+    setStreamRequestId(null);
+    streamRequestIdRef.current = null;
+    setThinkingVisible(false);
+    streamBufferRef.current = "";
+    thinkingBufferRef.current = "";
+  }
+
   useEffect(() => {
-    setShowChatFull(true);
-    if (activeSessionId && !streamingRef.current) {
-      getChatSession(activeSessionId).then((session) => {
-        setActiveSession(session);
-      }).catch(() => {});
-    }
+    return () => {
+      const reqId = streamRequestIdRef.current;
+      if (streamingRef.current || reqId) {
+        streamRequestIdRef.current = null;
+        streamingRef.current = false;
+        if (reqId) {
+          try {
+            void chatCancel(reqId).catch(() => {});
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -92,8 +111,8 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
         if (list.length > 0) {
           setActiveSessionId((prev) => (prev ? prev : list[0].id));
         }
-      } catch {
-        showToast("error", "加载会话失败");
+      } catch (e) {
+        showToast("error", errMsg(e, "加载会话失败"));
       } finally {
         setListLoading(false);
       }
@@ -123,9 +142,10 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
         if (activeSessionIdRef.current !== targetId) return;
         if (streamingRef.current) return;
         setActiveSession(session);
-      } catch {
+      } catch (e) {
         if (sessionLoadSeq.current !== seq) return;
         setActiveSession(null);
+        showToast("error", errMsg(e, "加载会话内容失败"));
       } finally {
         if (sessionLoadSeq.current === seq) {
           setSessionLoading(false);
@@ -189,12 +209,17 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
         streamRequestIdRef.current = null;
         setThinkingVisible(false);
         streamBufferRef.current = "";
-        setExpandedThinkingIds((prev) => {
-          if (!activeSessionIdRef.current) return prev;
-          const next = new Set(prev);
-          next.delete(activeSessionIdRef.current);
-          return next;
-        });
+        thinkingBufferRef.current = "";
+        const msgs = activeSessionRef.current?.messages;
+        const lastMsg = msgs?.[msgs.length - 1];
+        if (lastMsg) {
+          setExpandedThinkingIds((prev) => {
+            if (!prev.has(lastMsg.id)) return prev;
+            const next = new Set(prev);
+            next.delete(lastMsg.id);
+            return next;
+          });
+        }
       }
     }).then((fn) => {
       if (cancelled) {
@@ -226,11 +251,24 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
         });
         setSessions((prev) => prev.map((s) => (s.id === saved.id ? { ...s, updatedAt: saved.updatedAt, messageCount: saved.messages.length } : s)));
       })
-      .catch(() => {});
+      .catch((e) => {
+        showToast("error", errMsg(e, "保存会话失败"));
+      });
   }, [streaming]);
 
   async function handleCreateSession() {
     if (!selected) return;
+    if (streamingRef.current || streamRequestIdRef.current) {
+      const reqId = streamRequestIdRef.current;
+      resetStreamState();
+      if (reqId) {
+        try {
+          await chatCancel(reqId);
+        } catch {
+          // ignore
+        }
+      }
+    }
     try {
       const session = await createChatSession({
         title: "新会话",
@@ -252,12 +290,13 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
       setActiveSession(session);
       setActiveSessionId(session.id);
       setInput("");
+      setAttachedFiles([]);
       setThinkingBuffer("");
       thinkingBufferRef.current = "";
       setThinkingVisible(false);
       setExpandedThinkingIds(new Set());
-    } catch {
-      showToast("error", "创建会话失败");
+    } catch (e) {
+      showToast("error", errMsg(e, "创建会话失败"));
     }
   }
 
@@ -266,17 +305,20 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
     // 切会话前先取消在途请求：否则旧流的 delta 会继续到达，
     // loadSession 又因为 streamingRef 为 true 而跳过加载，
     // 结果是「侧栏选中 B、正文还挂着 A 的内容、streaming 卡住」。
-    if (streamingRef.current && streamRequestIdRef.current) {
-      await chatCancel(streamRequestIdRef.current).catch(() => {});
-      streamingRef.current = false;
-      setStreaming(false);
-      setStreamRequestId(null);
-      streamRequestIdRef.current = null;
-      streamBufferRef.current = "";
-      thinkingBufferRef.current = "";
+    if (streamingRef.current || streamRequestIdRef.current) {
+      const reqId = streamRequestIdRef.current;
+      resetStreamState();
+      if (reqId) {
+        try {
+          await chatCancel(reqId);
+        } catch {
+          // ignore
+        }
+      }
     }
     setActiveSessionId(sessionId);
     setInput("");
+    setAttachedFiles([]);
     setThinkingBuffer("");
     thinkingBufferRef.current = "";
     setThinkingVisible(false);
@@ -297,8 +339,8 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
         setActiveSession(updated);
       }
       setRenameTarget(null);
-    } catch {
-      showToast("error", "重命名失败");
+    } catch (e) {
+      showToast("error", errMsg(e, "重命名失败"));
     }
   }
 
@@ -311,6 +353,17 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
       confirmLabel: "删除",
     });
     if (!ok) return;
+    if (activeSessionId === target.id && (streamingRef.current || streamRequestIdRef.current)) {
+      const reqId = streamRequestIdRef.current;
+      resetStreamState();
+      if (reqId) {
+        try {
+          await chatCancel(reqId);
+        } catch {
+          // ignore
+        }
+      }
+    }
     try {
       await deleteChatSession(target.id);
       setSessions((prev) => {
@@ -320,6 +373,7 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
           setActiveSessionId(nextId);
           setActiveSession(null);
           setInput("");
+          setAttachedFiles([]);
           setThinkingBuffer("");
           thinkingBufferRef.current = "";
           setThinkingVisible(false);
@@ -327,8 +381,8 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
         }
         return remaining;
       });
-    } catch {
-      showToast("error", "删除失败");
+    } catch (e) {
+      showToast("error", errMsg(e, "删除失败"));
     }
   }
 
@@ -464,12 +518,18 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
       messages: [...activeSession.messages, userMessage],
     };
     setInput("");
+    setAttachedFiles([]);
     setActiveSession(nextSession);
     setLoading(true);
 
     try {
       const saved = await saveChatSession(nextSession);
       setActiveSession(saved);
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === saved.id ? { ...s, updatedAt: saved.updatedAt, messageCount: saved.messages.length } : s
+        )
+      );
       const requestId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       setStreamRequestId(requestId);
       streamRequestIdRef.current = requestId;
@@ -502,49 +562,80 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
             thinkingContent: m.thinkingContent ?? undefined,
           })),
       });
-    } catch {
-      showToast("error", "发送失败");
+    } catch (e) {
+      resetStreamState();
+      showToast("error", errMsg(e, "发送失败"));
     } finally {
       setLoading(false);
     }
   }
 
   async function handleStop() {
-    if (!streamRequestId) return;
-    await chatCancel(streamRequestId);
-    setStreaming(false);
-    streamingRef.current = false;
-    setStreamRequestId(null);
-    setThinkingVisible(false);
-    streamBufferRef.current = "";
-    thinkingBufferRef.current = "";
+    const reqId = streamRequestIdRef.current ?? streamRequestId;
+    try {
+      if (reqId) {
+        await chatCancel(reqId);
+      }
+    } catch {
+      // ignore cancel failure
+    } finally {
+      resetStreamState();
+    }
   }
 
   function handleCloseChat() {
-    if (streaming && streamRequestId) {
-      chatCancel(streamRequestId).catch(() => {});
-      setStreaming(false);
-      streamingRef.current = false;
-      setStreamRequestId(null);
-      setThinkingVisible(false);
-      streamBufferRef.current = "";
-      thinkingBufferRef.current = "";
+    const reqId = streamRequestIdRef.current ?? streamRequestId;
+    if (streamingRef.current || streaming || reqId) {
+      resetStreamState();
+      if (reqId) {
+        try {
+          void chatCancel(reqId).catch(() => {});
+        } catch {
+          // ignore
+        }
+      }
     }
     const session = activeSessionRef.current;
     if (session && session.messages.length > 0) {
-      saveChatSession(session).catch(() => {});
+      saveChatSession(session).catch((e) => {
+        showToast("error", errMsg(e, "保存会话失败"));
+      });
     }
     onClose();
   }
 
   function handleDeleteMessage(msgId: string) {
     if (!activeSession || streaming) return;
+    const prevSession = activeSession;
     const updated: ChatSession = {
       ...activeSession,
       messages: activeSession.messages.filter((m) => m.id !== msgId),
     };
     setActiveSession(updated);
-    saveChatSession(updated).catch(() => {});
+    setSessions((prev) =>
+      prev.map((s) => (s.id === updated.id ? { ...s, messageCount: updated.messages.length } : s))
+    );
+    setExpandedThinkingIds((prev) => {
+      if (!prev.has(msgId)) return prev;
+      const next = new Set(prev);
+      next.delete(msgId);
+      return next;
+    });
+    saveChatSession(updated)
+      .then((saved) => {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === saved.id ? { ...s, updatedAt: saved.updatedAt, messageCount: saved.messages.length } : s
+          )
+        );
+      })
+      .catch((e) => {
+        setActiveSession(prevSession);
+        setSessions((prev) =>
+          prev.map((s) => (s.id === prevSession.id ? { ...s, messageCount: prevSession.messages.length } : s))
+        );
+        showToast("error", errMsg(e, "删除消息失败"));
+      });
   }
 
   function handleToggleThinking(msgId: string) {
@@ -567,7 +658,7 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
           onClick={handleCloseChat}
         />
         <div
-          className={`absolute ${showChatFull ? "inset-4" : "bottom-20 right-6 w-[920px] h-[620px]"} bg-white rounded-2xl shadow-2xl border border-gray-200 overflow-hidden transition-all duration-300 ${showChatFull ? "" : "pointer-events-auto"} flex flex-col`}
+          className={`absolute ${showChatFull ? "inset-4" : "bottom-20 right-6 w-[min(920px,calc(100vw-48px))] h-[min(620px,calc(100vh-100px))]"} bg-white rounded-2xl shadow-2xl border border-gray-200 overflow-hidden transition-all duration-300 ${showChatFull ? "" : "pointer-events-auto"} flex flex-col`}
         >
           <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 shrink-0">
             <div className="flex items-center gap-3">
@@ -592,14 +683,19 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
             </div>
             <div className="flex items-center gap-2">
               <button
-                className="text-xs text-gray-500 hover:text-gray-800"
+                className="text-xs text-gray-500 hover:text-gray-800 dark:hover:text-slate-200"
                 onClick={() => setShowChatFull((prev) => !prev)}
               >
                 {showChatFull ? "缩小" : "全屏"}
               </button>
-              <button onClick={handleCloseChat}>
-                <X size={16} />
-              </button>
+              <Tip label="关闭">
+                <button
+                  onClick={handleCloseChat}
+                  className="p-1 text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 rounded"
+                >
+                  <X size={16} />
+                </button>
+              </Tip>
             </div>
           </div>
 

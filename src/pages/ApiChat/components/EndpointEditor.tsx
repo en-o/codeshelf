@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ApiEndpoint, ApiGroup } from "@/types";
-import { showToast } from "@/components/ui";
+import { showToast, Tip } from "@/components/ui";
 import { AuthEditor } from "./AuthEditor";
 
 interface EndpointEditorProps {
@@ -110,10 +110,16 @@ function paramsToSchema(params: FormParam[]): Record<string, unknown> {
   return schema;
 }
 
-const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"];
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
 
 export function EndpointEditor({ initial, initialGroupId, groups, onCancel, onSave }: EndpointEditorProps) {
   const [ep, setEp] = useState<ApiEndpoint>(initial ?? blank(initialGroupId));
+  const initialGroupIdRef = useRef(initialGroupId);
+  initialGroupIdRef.current = initialGroupId;
 
   const initialParams = useMemo(
     () => schemaToParams(initial?.paramsSchema ?? blankSchema()),
@@ -129,8 +135,9 @@ export function EndpointEditor({ initial, initialGroupId, groups, onCancel, onSa
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // 仅在切换编辑目标（initial 变化）时重置整张表单，避免新建接口时切换左侧分组清空已填内容
   useEffect(() => {
-    const nextEp = initial ?? blank(initialGroupId);
+    const nextEp = initial ?? blank(initialGroupIdRef.current);
     setEp(nextEp);
     const asParams = schemaToParams(nextEp.paramsSchema);
     if (asParams !== null) {
@@ -142,7 +149,28 @@ export function EndpointEditor({ initial, initialGroupId, groups, onCancel, onSa
     }
     setSchemaText(JSON.stringify(nextEp.paramsSchema ?? blankSchema(), null, 2));
     setSchemaError(null);
+  }, [initial]);
+
+  // 新建接口时若外部切换了当前分组，仅同步 groupId 字段，保留其他未保存输入
+  useEffect(() => {
+    if (!initial) {
+      setEp((prev) => (prev.groupId === initialGroupId ? prev : { ...prev, groupId: initialGroupId }));
+    }
   }, [initial, initialGroupId]);
+
+  const duplicateParamNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of params) {
+      const n = p.name.trim();
+      if (!n) continue;
+      counts.set(n, (counts.get(n) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [name, count] of counts) {
+      if (count > 1) dups.add(name);
+    }
+    return dups;
+  }, [params]);
 
   const authOverrideEnabled = ep.authOverride != null;
 
@@ -188,6 +216,10 @@ export function EndpointEditor({ initial, initialGroupId, groups, onCancel, onSa
       setSchemaError(e instanceof Error ? e.message : String(e));
       return;
     }
+    if (!isPlainObject(parsed)) {
+      setSchemaError("Schema 必须是 JSON 对象（如 {\"type\":\"object\",\"properties\":{}}）");
+      return;
+    }
     const asParams = schemaToParams(parsed);
     if (asParams === null) {
       setSchemaError("当前 Schema 含高级字段（数组 / 嵌套对象 / _path 等），无法转换回表单");
@@ -211,15 +243,25 @@ export function EndpointEditor({ initial, initialGroupId, groups, onCancel, onSa
           return;
         }
       }
+      if (duplicateParamNames.size > 0) {
+        showToast("warning", `存在重复的参数名：${Array.from(duplicateParamNames).join("、")}`);
+        return;
+      }
       parsedSchema = paramsToSchema(params);
     } else {
+      let parsed: unknown;
       try {
-        parsedSchema = schemaText.trim() ? JSON.parse(schemaText) : {};
-        setSchemaError(null);
+        parsed = schemaText.trim() ? JSON.parse(schemaText) : {};
       } catch (e) {
         setSchemaError(e instanceof Error ? e.message : String(e));
         return;
       }
+      if (!isPlainObject(parsed)) {
+        setSchemaError("Schema 必须是 JSON 对象（如 {\"type\":\"object\",\"properties\":{}}）");
+        return;
+      }
+      parsedSchema = parsed;
+      setSchemaError(null);
     }
     setSaving(true);
     try {
@@ -312,10 +354,13 @@ export function EndpointEditor({ initial, initialGroupId, groups, onCancel, onSa
               value={v}
               onChange={(e) => updateHeaders(idx, "v", e.target.value)}
             />
-            <button
-              className="text-gray-400 hover:text-red-500"
-              onClick={() => setEp({ ...ep, headers: ep.headers.filter((_, i) => i !== idx) })}
-            >×</button>
+            <Tip label="删除请求头">
+              <button
+                type="button"
+                className="text-gray-400 hover:text-red-500 px-1"
+                onClick={() => setEp({ ...ep, headers: ep.headers.filter((_, i) => i !== idx) })}
+              >×</button>
+            </Tip>
           </div>
         ))}
       </div>
@@ -349,7 +394,11 @@ export function EndpointEditor({ initial, initialGroupId, groups, onCancel, onSa
                 className="text-blue-500 hover:underline text-[11px]"
                 onClick={() => {
                   try {
-                    const parsed = schemaText.trim() ? JSON.parse(schemaText) : {};
+                    const parsed: unknown = schemaText.trim() ? JSON.parse(schemaText) : {};
+                    if (!isPlainObject(parsed)) {
+                      setSchemaError("Schema 必须是 JSON 对象（如 {\"type\":\"object\",\"properties\":{}}）");
+                      return;
+                    }
                     setSchemaText(JSON.stringify(parsed, null, 2));
                     setSchemaError(null);
                   } catch (e) {
@@ -368,45 +417,58 @@ export function EndpointEditor({ initial, initialGroupId, groups, onCancel, onSa
             {params.length === 0 && (
               <div className="text-gray-400">（无参数，点下方添加）</div>
             )}
-            {params.map((p) => (
-              <div key={p.key} className="flex items-start gap-2">
-                <input
-                  className="w-28 px-2 py-1 border border-gray-200 rounded font-mono"
-                  placeholder="参数名"
-                  value={p.name}
-                  onChange={(e) => updateParam(p.key, { name: e.target.value })}
-                />
-                <select
-                  className="w-24 px-2 py-1 border border-gray-200 rounded"
-                  value={p.type}
-                  onChange={(e) => updateParam(p.key, { type: e.target.value as ParamType })}
-                >
-                  {PARAM_TYPES.map((t) => (
-                    <option key={t} value={t}>{t}</option>
-                  ))}
-                </select>
-                <input
-                  className="flex-1 px-2 py-1 border border-gray-200 rounded"
-                  placeholder="说明：告诉大模型此参数用途"
-                  value={p.description}
-                  onChange={(e) => updateParam(p.key, { description: e.target.value })}
-                />
-                <label className="flex items-center gap-1 pt-1 text-gray-600 whitespace-nowrap">
+            {params.map((p) => {
+              const isDup = duplicateParamNames.has(p.name.trim());
+              return (
+                <div key={p.key} className="flex items-start gap-2">
                   <input
-                    type="checkbox"
-                    checked={p.required}
-                    onChange={(e) => updateParam(p.key, { required: e.target.checked })}
+                    className={`w-28 px-2 py-1 border rounded font-mono ${
+                      isDup
+                        ? "border-amber-400 dark:border-amber-500"
+                        : "border-gray-200"
+                    }`}
+                    placeholder="参数名"
+                    value={p.name}
+                    onChange={(e) => updateParam(p.key, { name: e.target.value })}
                   />
-                  必填
-                </label>
-                <button
-                  type="button"
-                  className="text-gray-400 hover:text-red-500 pt-1"
-                  onClick={() => removeParam(p.key)}
-                  title="删除参数"
-                >×</button>
+                  <select
+                    className="w-24 px-2 py-1 border border-gray-200 rounded"
+                    value={p.type}
+                    onChange={(e) => updateParam(p.key, { type: e.target.value as ParamType })}
+                  >
+                    {PARAM_TYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                  <input
+                    className="flex-1 px-2 py-1 border border-gray-200 rounded"
+                    placeholder="说明：告诉大模型此参数用途"
+                    value={p.description}
+                    onChange={(e) => updateParam(p.key, { description: e.target.value })}
+                  />
+                  <label className="flex items-center gap-1 pt-1 text-gray-600 whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={p.required}
+                      onChange={(e) => updateParam(p.key, { required: e.target.checked })}
+                    />
+                    必填
+                  </label>
+                  <Tip label="删除参数">
+                    <button
+                      type="button"
+                      className="text-gray-400 hover:text-red-500 pt-1 px-1"
+                      onClick={() => removeParam(p.key)}
+                    >×</button>
+                  </Tip>
+                </div>
+              );
+            })}
+            {duplicateParamNames.size > 0 && (
+              <div className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded px-2 py-1">
+                存在重复的参数名（{Array.from(duplicateParamNames).join("、")}），请修改后再保存
               </div>
-            ))}
+            )}
             <button
               type="button"
               className="text-blue-500 hover:underline text-[11px]"
@@ -453,7 +515,7 @@ export function EndpointEditor({ initial, initialGroupId, groups, onCancel, onSa
       </div>
 
       <div className="flex justify-end gap-2 pt-2">
-        <button className="px-3 py-1.5 border border-gray-200 rounded-lg" onClick={onCancel}>
+        <button className="px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50 dark:hover:bg-slate-800" onClick={onCancel}>
           取消
         </button>
         <button

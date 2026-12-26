@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { ArrowDown, Plus, Trash2, ChevronUp, ChevronDown, GripVertical } from "lucide-react";
-import { showToast } from "@/components/ui";
+import { useEffect, useRef, useState } from "react";
+import { ArrowDown, Plus, Trash2, ChevronUp, ChevronDown, GripVertical, X } from "lucide-react";
+import { showToast, Tip } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import { CronBuilder } from "@/components/cron";
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import { saveWorkflow, type Workflow, type WorkflowNode } from "@/services/workflows";
@@ -34,6 +35,51 @@ function relink(nodes: WorkflowNode[]): WorkflowNode[] {
   return nodes.map((n, i) => ({ ...n, dependsOn: i === 0 ? [] : [nodes[i - 1].id] }));
 }
 
+function nodeHasConfig(n: WorkflowNode): boolean {
+  const c = n.config ?? {};
+  if (n.nodeType === "web_fetch") {
+    return Boolean(
+      (c.url ?? "").trim() ||
+      (c.selector ?? "").trim() ||
+      (c.regex ?? "").trim() ||
+      (c.proxy ?? "").trim(),
+    );
+  }
+  if (n.nodeType === "llm") {
+    return Boolean(
+      (c.providerId ?? "").trim() ||
+      (c.modelId ?? "").trim() ||
+      (c.prompt ?? "").trim(),
+    );
+  }
+  if (n.nodeType === "webhook") {
+    return Boolean(
+      (c.token ?? "").trim() ||
+      (c.key ?? "").trim() ||
+      (c.url ?? "").trim() ||
+      (c.bodyTemplate ?? "").trim(),
+    );
+  }
+  return false;
+}
+
+function findInvalidTemplateRefs(template: string | undefined, upstreamIds: Set<string>): string[] {
+  if (!template) return [];
+  const invalid: string[] = [];
+  const seen = new Set<string>();
+  const re = /\{\{\s*([^}]+?)\s*\}\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(template)) !== null) {
+    const refId = m[1].trim();
+    if (!refId || seen.has(refId)) continue;
+    if (!upstreamIds.has(refId)) {
+      seen.add(refId);
+      invalid.push(refId);
+    }
+  }
+  return invalid;
+}
+
 export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
   const { aiProviders } = useAiProvidersStore();
   const [name, setName] = useState("");
@@ -43,6 +89,7 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
   const [saving, setSaving] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [overIndex, setOverIndex] = useState<number | null>(null);
+  const confirmingRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -59,12 +106,40 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
     }
   }, [open, workflow]);
 
+  useEffect(() => {
+    if (!open) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && !confirmingRef.current) {
+        e.preventDefault();
+        onClose();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   function updateNode(idx: number, next: WorkflowNode) {
     setNodes((prev) => prev.map((n, i) => (i === idx ? next : n)));
   }
-  function removeNode(idx: number) {
+  async function removeNode(idx: number) {
+    const target = nodes[idx];
+    if (target && nodeHasConfig(target)) {
+      confirmingRef.current = true;
+      try {
+        const ok = await confirmDialog({
+          title: "删除步骤",
+          description: `确认删除步骤 ${idx + 1}（${target.nodeType}）？该步骤已填写的配置将被移除。`,
+          icon: Trash2,
+          variant: "danger",
+          confirmLabel: "删除",
+        });
+        if (!ok) return;
+      } finally {
+        confirmingRef.current = false;
+      }
+    }
     setNodes((prev) => relink(prev.filter((_, i) => i !== idx)));
   }
   function moveNode(idx: number, dir: -1 | 1) {
@@ -94,8 +169,65 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
   }
 
   async function handleSave() {
-    if (!name.trim()) { showToast("warning", "填写名称"); return; }
-    if (nodes.length === 0) { showToast("warning", "至少一个节点"); return; }
+    if (!name.trim()) { showToast("warning", "请填写工作流名称"); return; }
+    if (nodes.length === 0) { showToast("warning", "请至少添加一个步骤节点"); return; }
+
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const step = `步骤 ${i + 1}`;
+      if (n.nodeType === "web_fetch") {
+        const url = (n.config.url ?? "").trim();
+        if (!url) {
+          showToast("warning", `${step}（网页抓取）请填写 URL`);
+          return;
+        }
+        if (!/^https?:\/\/\S+/i.test(url)) {
+          showToast("warning", `${step}（网页抓取）URL 必须以 http:// 或 https:// 开头`);
+          return;
+        }
+      } else if (n.nodeType === "llm") {
+        if (!(n.config.providerId ?? "").trim()) {
+          showToast("warning", `${step}（LLM 处理）请选择供应商`);
+          return;
+        }
+        if (!(n.config.modelId ?? "").trim()) {
+          showToast("warning", `${step}（LLM 处理）请选择模型`);
+          return;
+        }
+      } else if (n.nodeType === "webhook") {
+        const kind = (n.config.kind as string | undefined) || "feishu";
+        if (kind === "feishu" && !(n.config.token ?? "").trim()) {
+          showToast("warning", `${step}（飞书 Webhook）请填写 token 或完整链接`);
+          return;
+        }
+        if (kind === "wecom" && !(n.config.key ?? "").trim()) {
+          showToast("warning", `${step}（企业微信 Webhook）请填写 webhook key 或完整链接`);
+          return;
+        }
+        if (kind === "http") {
+          const url = (n.config.url ?? "").trim();
+          if (!url) {
+            showToast("warning", `${step}（HTTP Webhook）请填写 URL`);
+            return;
+          }
+          if (!/^https?:\/\/\S+/i.test(url)) {
+            showToast("warning", `${step}（HTTP Webhook）URL 必须以 http:// 或 https:// 开头`);
+            return;
+          }
+        }
+      }
+    }
+
+    const normalizedNodes = relink(
+      nodes.map((n) => {
+        if (n.nodeType === "webhook") {
+          const kind = (n.config.kind as string | undefined) || "feishu";
+          return { ...n, config: { ...n.config, kind } };
+        }
+        return n;
+      }),
+    );
+
     setSaving(true);
     try {
       const wf: Workflow = {
@@ -103,7 +235,7 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
         name: name.trim(),
         cron: cron.trim(),
         enabled,
-        nodes: relink(nodes),
+        nodes: normalizedNodes,
         lastRun: workflow?.lastRun ?? null,
         createdAt: workflow?.createdAt ?? "",
         updatedAt: workflow?.updatedAt ?? "",
@@ -120,8 +252,19 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
 
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center" onClick={onClose}>
-      <div className="bg-white rounded-lg w-[720px] max-w-[95vw] max-h-[92vh] overflow-y-auto p-4 space-y-4" onClick={(e) => e.stopPropagation()}>
-        <div className="text-sm font-semibold">{workflow ? "编辑工作流" : "新建工作流"}</div>
+      <div className="bg-white rounded-lg w-[720px] max-w-[95vw] max-h-[92vh] overflow-y-auto p-4 space-y-4 border border-gray-200 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <div className="text-sm font-semibold">{workflow ? "编辑工作流" : "新建工作流"}</div>
+          <Tip label="关闭">
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1 text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 rounded"
+            >
+              <X size={16} />
+            </button>
+          </Tip>
+        </div>
 
         <div className="grid grid-cols-2 gap-3">
           <label className="text-xs text-gray-700">
@@ -142,28 +285,35 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
           从上到下顺序执行；拖拽左侧手柄或用 ↑↓ 调整顺序，下游步骤可引用任意上游步骤的输出。
         </div>
         <div className="space-y-3">
-          {nodes.map((n, idx) => (
+          {nodes.map((n, idx) => {
+            const upstreamIds = new Set(nodes.slice(0, idx).map((u) => u.id));
+            const webhookKind = (n.config.kind as string | undefined) || "feishu";
+            const llmInvalidRefs = n.nodeType === "llm" ? findInvalidTemplateRefs(n.config.prompt, upstreamIds) : [];
+            const webhookInvalidRefs = n.nodeType === "webhook" ? findInvalidTemplateRefs(n.config.bodyTemplate, upstreamIds) : [];
+
+            return (
             <div
               key={n.id}
               onDragOver={(e) => { e.preventDefault(); if (dragIndex !== null) setOverIndex(idx); }}
               onDrop={(e) => { e.preventDefault(); handleDrop(idx); }}
               className={`border rounded-lg p-3 bg-gray-50 space-y-2 ${
                 overIndex === idx && dragIndex !== null && dragIndex !== idx
-                  ? "border-blue-400 ring-2 ring-blue-200"
+                  ? "border-blue-400 ring-2 ring-blue-200 dark:ring-blue-900"
                   : "border-gray-200"
               }`}
             >
               <div className="flex items-center gap-2">
-                <span
-                  draggable
-                  onDragStart={() => setDragIndex(idx)}
-                  onDragEnd={() => { setDragIndex(null); setOverIndex(null); }}
-                  className="cursor-grab active:cursor-grabbing text-gray-400 hover:text-gray-600 shrink-0"
-                  title="拖拽排序（顺序即执行顺序）"
-                >
-                  <GripVertical size={14} />
-                </span>
-                <span className="text-[10px] font-semibold bg-blue-100 text-blue-700 rounded px-1.5 py-0.5 shrink-0">步骤 {idx + 1}</span>
+                <Tip label="拖拽排序" hint="步骤顺序即执行顺序">
+                  <span
+                    draggable
+                    onDragStart={() => setDragIndex(idx)}
+                    onDragEnd={() => { setDragIndex(null); setOverIndex(null); }}
+                    className="cursor-grab active:cursor-grabbing text-gray-400 hover:text-gray-600 dark:hover:text-slate-200 shrink-0"
+                  >
+                    <GripVertical size={14} />
+                  </span>
+                </Tip>
+                <span className="text-[10px] font-semibold bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300 rounded px-1.5 py-0.5 shrink-0">步骤 {idx + 1}</span>
                 <span className="text-[10px] font-mono text-gray-400 shrink-0 truncate max-w-[88px]" title={n.id}>{n.id}</span>
                 <select
                   className="flex-1 text-xs border border-gray-200 rounded px-2 py-1 bg-white"
@@ -172,9 +322,35 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
                 >
                   {NODE_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                 </select>
-                <button className="text-gray-400 hover:text-blue-500 p-1" title="上移" onClick={() => moveNode(idx, -1)}><ChevronUp size={14} /></button>
-                <button className="text-gray-400 hover:text-blue-500 p-1" title="下移" onClick={() => moveNode(idx, 1)}><ChevronDown size={14} /></button>
-                <button className="text-gray-400 hover:text-red-500 p-1" title="删除" onClick={() => removeNode(idx)}><Trash2 size={14} /></button>
+                <Tip label="上移步骤">
+                  <button
+                    type="button"
+                    className="text-gray-400 hover:text-blue-500 dark:hover:text-blue-400 p-1 disabled:opacity-30 disabled:cursor-not-allowed"
+                    disabled={idx === 0}
+                    onClick={() => moveNode(idx, -1)}
+                  >
+                    <ChevronUp size={14} />
+                  </button>
+                </Tip>
+                <Tip label="下移步骤">
+                  <button
+                    type="button"
+                    className="text-gray-400 hover:text-blue-500 dark:hover:text-blue-400 p-1 disabled:opacity-30 disabled:cursor-not-allowed"
+                    disabled={idx === nodes.length - 1}
+                    onClick={() => moveNode(idx, 1)}
+                  >
+                    <ChevronDown size={14} />
+                  </button>
+                </Tip>
+                <Tip label="删除步骤">
+                  <button
+                    type="button"
+                    className="text-gray-400 hover:text-red-500 dark:hover:text-red-400 p-1"
+                    onClick={() => { void removeNode(idx); }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </Tip>
               </div>
 
               {/* 节点类型配置 */}
@@ -213,15 +389,29 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
                       className="flex-1 text-xs border border-gray-200 rounded px-2 py-1"
                       placeholder="maxBytes (默认 400000)"
                       type="number"
-                      value={n.config.maxBytes ?? 400000}
-                      onChange={(e) => updateNode(idx, { ...n, config: { ...n.config, maxBytes: Number(e.target.value) } })}
+                      min={1}
+                      value={n.config.maxBytes ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        updateNode(idx, {
+                          ...n,
+                          config: { ...n.config, maxBytes: raw === "" ? undefined : Number(raw) },
+                        });
+                      }}
                     />
                     <input
                       className="flex-1 text-xs border border-gray-200 rounded px-2 py-1"
                       placeholder="超时 ms (默认 30000)"
                       type="number"
-                      value={n.config.timeoutMs ?? 30000}
-                      onChange={(e) => updateNode(idx, { ...n, config: { ...n.config, timeoutMs: Number(e.target.value) } })}
+                      min={1}
+                      value={n.config.timeoutMs ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        updateNode(idx, {
+                          ...n,
+                          config: { ...n.config, timeoutMs: raw === "" ? undefined : Number(raw) },
+                        });
+                      }}
                     />
                   </div>
                   <input
@@ -267,19 +457,24 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
                     value={n.config.prompt ?? ""}
                     onChange={(e) => updateNode(idx, { ...n, config: { ...n.config, prompt: e.target.value } })}
                   />
+                  {llmInvalidRefs.length > 0 && (
+                    <div className="text-[11px] px-2 py-1 rounded border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                      模板引用了不存在或排在当前步骤之后的节点：{llmInvalidRefs.map((r) => `{{${r}}}`).join("、")}
+                    </div>
+                  )}
                   {idx > 0 && (
                     <div className="flex items-center gap-1 flex-wrap text-[11px] text-gray-500">
                       插入上游输出：
                       {nodes.slice(0, idx).map((up, j) => (
-                        <button
-                          key={up.id}
-                          type="button"
-                          title={`步骤 ${j + 1} 的输出`}
-                          className="font-mono px-1.5 py-0.5 border border-gray-200 rounded hover:bg-gray-100"
-                          onClick={() => updateNode(idx, { ...n, config: { ...n.config, prompt: `${n.config.prompt ?? ""}{{${up.id}}}` } })}
-                        >
-                          {`{{${up.id}}}`}
-                        </button>
+                        <Tip key={up.id} label={`插入步骤 ${j + 1} 的输出`}>
+                          <button
+                            type="button"
+                            className="font-mono px-1.5 py-0.5 border border-gray-200 rounded hover:bg-gray-100 dark:border-slate-600 dark:hover:bg-slate-700"
+                            onClick={() => updateNode(idx, { ...n, config: { ...n.config, prompt: `${n.config.prompt ?? ""}{{${up.id}}}` } })}
+                          >
+                            {`{{${up.id}}}`}
+                          </button>
+                        </Tip>
                       ))}
                     </div>
                   )}
@@ -290,14 +485,14 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
                 <div className="space-y-1">
                   <select
                     className="w-full text-xs border border-gray-200 rounded px-2 py-1"
-                    value={n.config.kind ?? "feishu"}
+                    value={webhookKind}
                     onChange={(e) => updateNode(idx, { ...n, config: { ...n.config, kind: e.target.value } })}
                   >
                     <option value="feishu">飞书 / Lark 机器人</option>
                     <option value="wecom">企业微信机器人</option>
                     <option value="http">通用 HTTP POST</option>
                   </select>
-                  {n.config.kind === "feishu" && (
+                  {webhookKind === "feishu" && (
                     <>
                       <select
                         className="w-full text-xs border border-gray-200 rounded px-2 py-1 bg-white"
@@ -311,11 +506,11 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
                         value={n.config.token ?? ""} onChange={(e) => updateNode(idx, { ...n, config: { ...n.config, token: e.target.value } })} />
                     </>
                   )}
-                  {n.config.kind === "wecom" && (
+                  {webhookKind === "wecom" && (
                     <input className="w-full text-xs border border-gray-200 rounded px-2 py-1 font-mono" placeholder="企业微信 webhook key 或整条链接"
                       value={n.config.key ?? ""} onChange={(e) => updateNode(idx, { ...n, config: { ...n.config, key: e.target.value } })} />
                   )}
-                  {n.config.kind === "http" && (
+                  {webhookKind === "http" && (
                     <>
                       <input className="w-full text-xs border border-gray-200 rounded px-2 py-1 font-mono" placeholder="URL"
                         value={n.config.url ?? ""} onChange={(e) => updateNode(idx, { ...n, config: { ...n.config, url: e.target.value } })} />
@@ -333,15 +528,15 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
                     <div className="flex items-center gap-1 flex-wrap text-[11px] text-gray-500">
                       插入上游输出：
                       {nodes.slice(0, idx).map((up, j) => (
-                        <button
-                          key={up.id}
-                          type="button"
-                          title={`步骤 ${j + 1} 的输出`}
-                          className="font-mono px-1.5 py-0.5 border border-gray-200 rounded hover:bg-gray-100"
-                          onClick={() => updateNode(idx, { ...n, config: { ...n.config, bodyTemplate: `${n.config.bodyTemplate ?? ""}{{${up.id}}}` } })}
-                        >
-                          {`{{${up.id}}}`}
-                        </button>
+                        <Tip key={up.id} label={`插入步骤 ${j + 1} 的输出`}>
+                          <button
+                            type="button"
+                            className="font-mono px-1.5 py-0.5 border border-gray-200 rounded hover:bg-gray-100 dark:border-slate-600 dark:hover:bg-slate-700"
+                            onClick={() => updateNode(idx, { ...n, config: { ...n.config, bodyTemplate: `${n.config.bodyTemplate ?? ""}{{${up.id}}}` } })}
+                          >
+                            {`{{${up.id}}}`}
+                          </button>
+                        </Tip>
                       ))}
                     </div>
                   )}
@@ -352,22 +547,28 @@ export function WorkflowEditor({ open, workflow, onClose, onSaved }: Props) {
                     value={n.config.bodyTemplate ?? ""}
                     onChange={(e) => updateNode(idx, { ...n, config: { ...n.config, bodyTemplate: e.target.value } })}
                   />
+                  {webhookInvalidRefs.length > 0 && (
+                    <div className="text-[11px] px-2 py-1 rounded border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                      模板引用了不存在或排在当前步骤之后的节点：{webhookInvalidRefs.map((r) => `{{${r}}}`).join("、")}
+                    </div>
+                  )}
                 </div>
               )}
 
-              {idx < nodes.length - 1 && <div className="flex justify-center text-gray-300"><ArrowDown size={16} /></div>}
+              {idx < nodes.length - 1 && <div className="flex justify-center text-gray-300 dark:text-slate-600"><ArrowDown size={16} /></div>}
             </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="flex gap-2 justify-center">
-          <button className="text-xs border border-gray-200 rounded px-3 py-1 hover:bg-gray-50 flex items-center gap-1" onClick={() => addNode("web_fetch")}>
+          <button type="button" className="text-xs border border-gray-200 rounded px-3 py-1 hover:bg-gray-50 dark:hover:bg-slate-700 flex items-center gap-1" onClick={() => addNode("web_fetch")}>
             <Plus size={12} /> web_fetch
           </button>
-          <button className="text-xs border border-gray-200 rounded px-3 py-1 hover:bg-gray-50 flex items-center gap-1" onClick={() => addNode("llm")}>
+          <button type="button" className="text-xs border border-gray-200 rounded px-3 py-1 hover:bg-gray-50 dark:hover:bg-slate-700 flex items-center gap-1" onClick={() => addNode("llm")}>
             <Plus size={12} /> llm
           </button>
-          <button className="text-xs border border-gray-200 rounded px-3 py-1 hover:bg-gray-50 flex items-center gap-1" onClick={() => addNode("webhook")}>
+          <button type="button" className="text-xs border border-gray-200 rounded px-3 py-1 hover:bg-gray-50 dark:hover:bg-slate-700 flex items-center gap-1" onClick={() => addNode("webhook")}>
             <Plus size={12} /> webhook
           </button>
         </div>
