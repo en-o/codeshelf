@@ -86,6 +86,7 @@ export function SettingsPage() {
   const labels = useProjectsStore((s) => s.labels);
 
   const [activeSection, setActiveSection] = useState<SettingsSection>("appearance");
+  const [updateCheckNonce, setUpdateCheckNonce] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [appVersion, setAppVersion] = useState<string>("...");
   const [liveStatus, setLiveStatus] = useState<LiveServiceStatus>({
@@ -362,7 +363,7 @@ export function SettingsPage() {
       case "shellIntegration":
         return <ShellIntegrationSettings onStatusChange={refreshLiveStatus} />;
       case "update":
-        return <UpdateSettings />;
+        return <UpdateSettings autoCheckNonce={updateCheckNonce} />;
       case "about":
         return <AboutSettings />;
     }
@@ -377,24 +378,40 @@ export function SettingsPage() {
         subtitle="自定义外观、开发工具、快捷键与外部集成"
         sticky={false}
         onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
+        actions={
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery("");
+              setActiveSection("update");
+              setUpdateCheckNonce((n) => n + 1);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 bg-white text-gray-700 hover:border-blue-400 hover:text-blue-600 transition-colors"
+            title="立即检查应用更新"
+          >
+            <Download size={13} />
+            <span>检查更新</span>
+            <span className="text-[11px] text-gray-400 font-mono">v{appVersion}</span>
+          </button>
+        }
       />
 
       <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-        {/* 左侧分组导航 */}
-        <aside className="w-full md:w-64 lg:w-72 flex-shrink-0 border-b md:border-b-0 md:border-r border-gray-200 bg-white flex flex-col min-h-0">
+        {/* 左侧分组导航（紧凑间距，确保 11 项含「应用更新」「关于」首屏完整可见） */}
+        <aside className="w-full md:w-64 lg:w-72 max-h-56 md:max-h-none flex-shrink-0 border-b md:border-b-0 md:border-r border-gray-200 bg-white flex flex-col min-h-0">
           {/* 搜索框 */}
-          <div className="p-3 border-b border-gray-100">
+          <div className="px-2.5 py-2 border-b border-gray-100">
             <div className="relative">
               <Search
-                size={14}
+                size={13}
                 className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"
               />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜索设置项（如 终端、MCP、Dock）"
-                className="w-full pl-8 pr-7 py-1.5 text-xs bg-gray-50 border border-gray-200 rounded-lg text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                placeholder="搜索设置项（如 更新、终端、MCP）"
+                className="w-full pl-7 pr-7 py-1 text-xs bg-gray-50 border border-gray-200 rounded-lg text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
               />
               {searchQuery && (
                 <button
@@ -409,7 +426,7 @@ export function SettingsPage() {
           </div>
 
           {/* 导航列表 */}
-          <nav className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-4">
+          <nav className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-2.5">
             {filteredItems.length === 0 ? (
               <div className="py-8 text-center text-xs text-gray-400">
                 没有匹配的设置项
@@ -420,8 +437,8 @@ export function SettingsPage() {
                 if (groupItems.length === 0) return null;
 
                 return (
-                  <div key={group} className="space-y-1">
-                    <div className="px-2.5 text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
+                  <div key={group} className="space-y-0.5">
+                    <div className="px-2 py-0.5 text-[10px] font-semibold text-gray-400 uppercase tracking-wider">
                       {group}
                     </div>
                     {groupItems.map((item) => {
@@ -431,23 +448,23 @@ export function SettingsPage() {
                         <button
                           key={item.id}
                           onClick={() => setActiveSection(item.id)}
-                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors ${
+                          className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${
                             isActive
                               ? "bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-200 font-medium"
                               : "text-gray-700 hover:bg-gray-50 dark:hover:bg-slate-800"
                           }`}
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex items-center gap-2 min-w-0">
                             <span
-                              className={`w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 transition-colors ${
+                              className={`w-6 h-6 rounded-md flex items-center justify-center flex-shrink-0 transition-colors ${
                                 isActive
                                   ? "bg-blue-500 text-white"
                                   : "bg-gray-100 text-gray-500"
                               }`}
                             >
-                              <Icon size={15} />
+                              <Icon size={13} />
                             </span>
-                            <span className="text-sm truncate">{item.title}</span>
+                            <span className="text-[13px] truncate">{item.title}</span>
                           </div>
                           <div className="flex-shrink-0">
                             {renderBadge(item.badge, isActive)}

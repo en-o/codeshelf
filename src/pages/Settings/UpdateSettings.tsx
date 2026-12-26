@@ -17,9 +17,11 @@ import { ArchMismatchDialog, type ArchMismatchChoice, showToast } from "@/compon
 
 interface UpdateSettingsProps {
   onClose?: () => void;
+  /** 外部快捷按钮递增该值时，自动触发一次检查更新 */
+  autoCheckNonce?: number;
 }
 
-export function UpdateSettings({ onClose }: UpdateSettingsProps) {
+export function UpdateSettings({ onClose, autoCheckNonce = 0 }: UpdateSettingsProps) {
   const [checking, setChecking] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -36,6 +38,13 @@ export function UpdateSettings({ onClose }: UpdateSettingsProps) {
     getVersion().then(setCurrentVersion).catch(() => setCurrentVersion("未知"));
     getReleaseChannel().then(setChannel).catch(() => setChannel("stable"));
   }, []);
+
+  useEffect(() => {
+    if (autoCheckNonce > 0) {
+      void handleCheckUpdate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoCheckNonce]);
 
   async function handleCheckUpdate() {
     setChecking(true);
