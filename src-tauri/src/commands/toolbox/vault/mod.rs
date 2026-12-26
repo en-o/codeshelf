@@ -840,30 +840,42 @@ pub async fn vault_save_entry(input: VaultEntryInput) -> AppResult<VaultEntrySum
         return fetch_summary_by_id(&entry_id).await;
     }
 
-    // 处理敏感内容加密
+    // 处理敏感内容加密：若编辑的是既有含密文条目，无论覆盖还是清空都必须先通过鉴权，防止未解锁直接抹掉密文
+    if is_update {
+        let prev_mode: Option<(String, i64)> =
+            sqlx::query_as("SELECT lock_mode, has_secret FROM vault_entries WHERE id = ?")
+                .bind(&entry_id)
+                .fetch_optional(pool())
+                .await
+                .map_err(|e| AppError::from(format!("查询既有条目加密模式失败: {}", e)))?;
+        if let Some((ref m, hs)) = prev_mode {
+            if hs != 0 {
+                match m.as_str() {
+                    "custom" => {
+                        let old_pw = input
+                            .old_custom_password
+                            .clone()
+                            .or_else(|| input.custom_password.clone());
+                        let _ = decrypt_entry_secret(&entry_id, old_pw).await?;
+                    }
+                    "global" => {
+                        let (auto_lock_secs, _) = load_settings().await?;
+                        if active_global_key(auto_lock_secs).is_none() {
+                            return Err(AppError::from(
+                                "请先解锁全局主密码，再修改或清除此条目的加密内容".to_string(),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     let secret_payload = input.secret.unwrap_or_default();
     let (has_secret, lock_mode, ct_opt, nonce_opt, salt_opt) = if secret_payload.is_empty() {
         (0_i64, "none".to_string(), None, None, None)
     } else {
-        // 如果编辑的是既有 custom 条目，先校验旧独立密码（防未授权覆盖）
-        if is_update {
-            let prev_mode: Option<(String, i64)> =
-                sqlx::query_as("SELECT lock_mode, has_secret FROM vault_entries WHERE id = ?")
-                    .bind(&entry_id)
-                    .fetch_optional(pool())
-                    .await
-                    .map_err(|e| AppError::from(format!("查询既有条目加密模式失败: {}", e)))?;
-            if let Some((ref m, hs)) = prev_mode {
-                if hs != 0 && m == "custom" {
-                    let old_pw = input
-                        .old_custom_password
-                        .clone()
-                        .or_else(|| input.custom_password.clone());
-                    let _ = decrypt_entry_secret(&entry_id, old_pw).await?;
-                }
-            }
-        }
-
         let mut plain_bytes = serde_json::to_vec(&secret_payload)
             .map_err(|e| AppError::from(format!("序列化敏感内容失败: {}", e)))?;
         let aad = crypto::entry_aad(&entry_id, CURRENT_SECRET_VERSION);

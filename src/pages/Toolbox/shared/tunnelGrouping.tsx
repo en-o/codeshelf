@@ -168,7 +168,12 @@ export function TunnelGroupHeader({
   return (
     <div
       draggable={total > 1}
-      onDragStart={onDragStart}
+      onDragStart={(e) => {
+        // Safari / macOS WKWebView 必须在 dragstart 中设置 dataTransfer，否则不会启动拖拽
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", `group:${name}`);
+        onDragStart();
+      }}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}

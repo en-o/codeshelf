@@ -537,6 +537,8 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
                     draggable={grp.items.length > 1}
                     onDragStart={(e) => {
                       e.stopPropagation();
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", t.id);
                       setDraggingItem({ group: grp.name, id: t.id });
                     }}
                     onDragOver={(e) => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import {
@@ -183,11 +183,15 @@ export function VaultTool({ onBack }: VaultToolProps) {
     groupNames.length > 0 && groupNames.every((name) => expandedGroups.has(name));
 
   // 初次加载有数据且只有一个分组时自动展开该组；多分组时默认收起保持整洁
+  const didAutoExpandRef = useRef(false);
   useEffect(() => {
-    if (!loading && groupNames.length === 1 && expandedGroups.size === 0) {
-      setExpandedGroups(new Set(groupNames));
+    if (!loading && !didAutoExpandRef.current && groupNames.length > 0) {
+      didAutoExpandRef.current = true;
+      if (groupNames.length === 1) {
+        setExpandedGroups(new Set(groupNames));
+      }
     }
-  }, [loading, groupNames.length]);
+  }, [loading, groupNames]);
 
   function toggleGroup(name: string) {
     setExpandedGroups((prev) => {
@@ -352,9 +356,19 @@ export function VaultTool({ onBack }: VaultToolProps) {
     }
   }
 
-  async function handleOpenUrl(url: string) {
+  async function handleOpenUrl(rawUrl: string) {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return;
+    let target = trimmed;
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(target) && !target.toLowerCase().startsWith("mailto:")) {
+      const isLocal =
+        /^localhost([:/]|$)/i.test(target) ||
+        /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(target) ||
+        /^\[?::1\]?([:/]|$)/.test(target);
+      target = `${isLocal ? "http://" : "https://"}${target}`;
+    }
     try {
-      await openUrl(url);
+      await openUrl(target);
     } catch (err) {
       showToast("error", "打开链接失败", errMsg(err));
     }
@@ -666,6 +680,8 @@ export function VaultTool({ onBack }: VaultToolProps) {
                               onDragStart={(e) => {
                                 if (!canReorder) return;
                                 e.stopPropagation();
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", item.id);
                                 setDraggingItem({ group: grp.name, id: item.id });
                               }}
                               onDragOver={(e) => {
