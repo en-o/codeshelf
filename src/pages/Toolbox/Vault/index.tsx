@@ -647,9 +647,20 @@ export function VaultTool({ onBack }: VaultToolProps) {
               <p className="text-xs mb-4 text-center max-w-md">
                 支持集中管理内部网址、访问账密与隐私备注（如支付密码），所有敏感字段在本地经 Argon2id + AES-256-GCM 加密存储
               </p>
-              {entries.length === 0 && (
+              {entries.length === 0 ? (
                 <Button onClick={() => setEditingEntry({ entry: null })} variant="primary" size="sm">
                   <Plus size={15} className="mr-1" /> 新建第一条记录
+                </Button>
+              ) : (
+                <Button
+                  onClick={() => {
+                    setTab("all");
+                    setSearch("");
+                  }}
+                  variant="secondary"
+                  size="sm"
+                >
+                  清空筛选条件
                 </Button>
               )}
             </div>

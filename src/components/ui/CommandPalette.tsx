@@ -15,6 +15,7 @@ import { useUiStore, type PageType } from "@/stores/uiStore";
 import { useProjectsStore } from "@/stores/projectsStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { TOOL_CATALOG } from "@/pages/Toolbox/toolCatalog";
+import { readPinnedTools, readRecentTools } from "@/pages/Toolbox/toolPrefs";
 import { IS_MAC } from "@/utils/platform";
 
 interface PaletteItem {
@@ -103,14 +104,27 @@ export function CommandPalette() {
       },
     }));
 
-    const toolItems: PaletteItem[] = TOOL_CATALOG.map((t) => {
+    const pinnedSet = new Set(readPinnedTools());
+    const recentOrder = new Map(readRecentTools().map((id, i) => [id, i]));
+    const orderedTools = [...TOOL_CATALOG].sort((a, b) => {
+      const ap = pinnedSet.has(a.id);
+      const bp = pinnedSet.has(b.id);
+      if (ap !== bp) return ap ? -1 : 1;
+      const ar = recentOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const br = recentOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      if (ar !== br) return ar - br;
+      return 0;
+    });
+
+    const toolItems: PaletteItem[] = orderedTools.map((t) => {
       const Icon = t.icon;
+      const badge = pinnedSet.has(t.id) ? "★ 置顶" : t.beta ? "Beta" : undefined;
       return {
         id: `tool:${t.id}`,
         group: "工具箱",
         title: t.name,
         subtitle: t.description,
-        badge: t.beta ? "Beta" : undefined,
+        badge,
         keywords: `${t.name} ${t.description} ${t.keywords}`.toLowerCase(),
         renderIcon: () => (
           <span
@@ -192,7 +206,7 @@ export function CommandPalette() {
 
     const combined = q
       ? [...toolItems, ...projectItems, ...pageItems, ...actionItems]
-      : [...projectItems, ...toolItems.slice(0, 6), ...pageItems, ...actionItems];
+      : [...projectItems, ...toolItems, ...pageItems, ...actionItems];
 
     if (!q) return combined;
 
@@ -201,6 +215,7 @@ export function CommandPalette() {
       .filter((item) => terms.every((t) => item.keywords.includes(t)))
       .slice(0, 24);
   }, [
+    open,
     query,
     projects,
     theme,
@@ -267,7 +282,7 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] bg-black/45 backdrop-blur-[2px] px-4"
+      className="fixed inset-0 z-[70] flex items-start justify-center pt-[12vh] bg-black/45 backdrop-blur-[2px] px-4"
       onClick={() => setOpen(false)}
     >
       <div

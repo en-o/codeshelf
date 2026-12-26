@@ -366,6 +366,7 @@ async fn http_mcp(
     }
 }
 
+#[allow(clippy::result_large_err)] // axum JSON-RPC 错误元组 >= 128 字节，仅鉴权失败路径返回
 async fn validate_mcp_auth(
     headers: &HeaderMap,
     query: &HashMap<String, String>,

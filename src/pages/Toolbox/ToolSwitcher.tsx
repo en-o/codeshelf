@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Search, Star } from "lucide-react";
+import { ChevronDown, Search, Star, X } from "lucide-react";
 import { useUiStore } from "@/stores/uiStore";
 import type { ToolType } from "@/types/toolbox";
 import { TOOL_CATALOG, type ToolCatalogItem } from "./toolCatalog";
@@ -31,6 +31,7 @@ export function ToolSwitcher({
   children: React.ReactNode;
 }) {
   const navigateToTool = useUiStore((s) => s.navigateToTool);
+  const showCommandPalette = useUiStore((s) => s.showCommandPalette);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -120,12 +121,24 @@ export function ToolSwitcher({
     }
   }
 
-  // 面板固定在触发按钮下方；窗口缩放时直接收起，避免错位
+  // 全局命令面板打开时自动收起工具切换器，避免双层弹窗重叠
+  useEffect(() => {
+    if (showCommandPalette && open) setOpen(false);
+  }, [showCommandPalette, open]);
+
+  // 面板固定在触发按钮下方；窗口缩放或全局按 Esc 时直接收起
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(false);
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
     window.addEventListener("resize", close);
-    return () => window.removeEventListener("resize", close);
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => {
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onGlobalKeyDown);
+    };
   }, [open]);
 
   const panelLeft = rect ? Math.max(8, Math.min(rect.left, window.innerWidth - 368)) : 8;
@@ -167,6 +180,16 @@ export function ToolSwitcher({
                   placeholder="搜索工具…"
                   className="flex-1 bg-transparent text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 outline-none"
                 />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery("")}
+                    title="清空搜索"
+                    className="p-0.5 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
               </div>
 
               <div ref={listRef} className="max-h-[52vh] overflow-y-auto py-1 silent-scroll">

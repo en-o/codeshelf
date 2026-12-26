@@ -46,7 +46,7 @@ export function ToolPanelHeader({
         ☰
       </span>
 
-      <div className="flex items-center gap-2 mr-4" data-tauri-drag-region>
+      <div className="flex items-center gap-2 mr-4">
         <button
           onClick={onBack}
           title="返回工具箱首页"

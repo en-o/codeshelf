@@ -370,6 +370,7 @@ fn discovery_instance_name() -> String {
 ///
 /// 以前 `/api/upload` 谁都能打：局域网里任何设备（或被诱导访问该地址的网页）
 /// 都能匿名塞 2GB 进内存。token 也从来没和接收方绑定过。
+#[allow(clippy::result_large_err)] // axum::response::Response 本身 >= 128 字节，HTTP 错误返回路径不值得额外 Box
 async fn check_upload_peers(
     state: &AppState,
     from: Option<&str>,
@@ -561,6 +562,7 @@ async fn api_upload(
 ///
 /// 关键是**不整份进内存**：几百 MB 的 APK / 视频以前会原样堆在 `Bytes` 里，
 /// 逼得单文件上限只能定到 256MB，超了就卡死在半途。
+#[allow(clippy::result_large_err)] // axum::response::Response 本身 >= 128 字节，HTTP 错误返回路径不值得额外 Box
 async fn spool_to_disk(
     field: Field<'_>,
     token: &str,

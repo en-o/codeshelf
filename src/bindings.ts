@@ -2225,6 +2225,20 @@ async vaultChangeMasterPassword(oldPassword: string, newPassword: string) : Prom
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 忘记主密码时的强制重置：
+ * 在单个 SQLite 事务内清空所有条目的加密敏感字段（包括全局加密与独立二级密码条目，
+ * 保留所有条目的标题、URL、分组、标签与普通备注方便对照重新录入），
+ * 并重新设置新的全局主密码。
+ */
+async vaultResetMasterPassword(newPassword: string) : Promise<Result<VaultStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_reset_master_password", { newPassword }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async vaultUpdateSettings(autoLockSecs: number, clipboardClearSecs: number) : Promise<Result<VaultStatus, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("vault_update_settings", { autoLockSecs, clipboardClearSecs }) };
