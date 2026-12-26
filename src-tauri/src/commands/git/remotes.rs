@@ -104,7 +104,20 @@ pub async fn git_push(
     branch: String,
     force: bool,
 ) -> AppResult<String> {
-    let mut args = vec!["push".to_string(), remote, branch];
+    // 若该本地分支尚未配置 upstream，首次推送自动带 `-u`，
+    // 这样推送完成后界面即可立即显示 ahead/behind；
+    // 若已有 upstream，则保持原样，避免向备用远程推送时覆盖主 upstream。
+    let upstream_query = format!("{}@{{upstream}}", branch);
+    let has_upstream =
+        run_git_command(&path, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &upstream_query])
+            .is_ok();
+
+    let mut args = vec!["push".to_string()];
+    if !has_upstream {
+        args.push("-u".to_string());
+    }
+    args.push(remote);
+    args.push(branch);
     if force {
         args.push("--force".to_string());
     }

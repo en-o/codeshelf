@@ -84,7 +84,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
   const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [showReadme, setShowReadme] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
-  const [showBranchModal, setShowBranchModal] = useState(false);
+  const [branchModalMode, setBranchModalMode] = useState<"switch" | "create" | null>(null);
   const [showCommitModal, setShowCommitModal] = useState(false);
   const [showAddRemoteModal, setShowAddRemoteModal] = useState(false);
   const [conflictPreview, setConflictPreview] = useState<ConflictFileContent | null>(null);
@@ -554,7 +554,8 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
             gitStatus={gitStatus}
             remotes={remotes}
             currentRemote={currentRemote}
-            onOpenBranchModal={() => setShowBranchModal(true)}
+            onOpenBranchModal={() => setBranchModalMode("switch")}
+            onCreateBranch={() => setBranchModalMode("create")}
             onAddRemote={() => setShowAddRemoteModal(true)}
             onOpenSyncModal={() => setShowSyncModal(true)}
             onSelectRemote={(remoteName) => {
@@ -760,11 +761,12 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
       )}
 
       {/* Branch Switch Modal */}
-      {showBranchModal && gitStatus && (
+      {branchModalMode && gitStatus && (
         <BranchSwitchModal
           projectPath={project.path}
           currentBranch={gitStatus.branch}
-          onClose={() => setShowBranchModal(false)}
+          initialCreateMode={branchModalMode === "create"}
+          onClose={() => setBranchModalMode(null)}
           onBranchChange={loadProjectDetails}
         />
       )}

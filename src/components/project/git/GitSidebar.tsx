@@ -7,6 +7,7 @@ interface GitSidebarProps {
   remotes: RemoteInfo[];
   currentRemote: string | null;
   onOpenBranchModal: () => void;
+  onCreateBranch?: () => void;
   onAddRemote: () => void;
   onOpenSyncModal: () => void;
   onSelectRemote: (remoteName: string) => void;
@@ -23,6 +24,7 @@ export function GitSidebar({
   remotes,
   currentRemote,
   onOpenBranchModal,
+  onCreateBranch,
   onAddRemote,
   onOpenSyncModal,
   onSelectRemote,
@@ -100,7 +102,7 @@ export function GitSidebar({
             <GitCompareArrows size={13} />
             <span>切换分支</span>
           </button>
-          <button onClick={onOpenBranchModal} title="基于当前分支新建分支">
+          <button onClick={onCreateBranch || onOpenBranchModal} title="基于当前分支新建分支">
             <Plus size={13} />
             <span>新建分支</span>
           </button>

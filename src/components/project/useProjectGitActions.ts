@@ -43,6 +43,7 @@ export function useProjectGitActions({
   const markProjectDirty = useProjectsStore((s) => s.markProjectDirty);
   const [pulling, setPulling] = useState(false);
   const [pushing, setPushing] = useState(false);
+  const [fetching, setFetching] = useState(false);
 
   async function refreshAndMark() {
     await refresh();
@@ -81,11 +82,6 @@ export function useProjectGitActions({
 
   async function handleStageFiles(files: string[]) {
     const label = files.length === 1 ? files[0] : `${files.length} 个文件`;
-    const ok = await confirmDialog({
-      title: "确认执行 git add 吗？",
-      description: `目标：${label}\n\ngit add 会把文件加入暂存区，表示这些改动准备进入下一次 commit。不会创建提交，也不会推送到远程。`,
-    });
-    if (!ok) return;
     try {
       await gitAdd(projectPath, files);
       await refreshAndMark();
@@ -98,11 +94,6 @@ export function useProjectGitActions({
 
   async function handleUnstageFiles(files: string[]) {
     const label = files.length === 1 ? files[0] : `${files.length} 个文件`;
-    const ok = await confirmDialog({
-      title: "确认执行 git restore --staged 吗？",
-      description: `目标：${label}\n\n这会把文件从暂存区移回工作区。文件内容不会丢，只是不再进入下一次 commit。`,
-    });
-    if (!ok) return;
     try {
       await gitUnstage(projectPath, files);
       await refreshAndMark();
@@ -133,18 +124,17 @@ export function useProjectGitActions({
   }
 
   async function handleFetchRemote() {
-    const ok = await confirmDialog({
-      title: "确认执行 git fetch 吗？",
-      description: "git fetch 只更新远程分支信息，不会修改当前工作区文件，也不会合并代码。",
-    });
-    if (!ok) return;
+    if (fetching) return;
     try {
+      setFetching(true);
       await gitFetch(projectPath, currentRemote || undefined);
       await refreshAndMark();
       showToast("success", "git fetch 完成", currentRemote ? `已 fetch ${currentRemote}` : "已 fetch 所有远程仓库");
     } catch (error) {
       console.error("Failed to fetch remote:", error);
       showToast("error", "git fetch 失败", errMsg(error));
+    } finally {
+      setFetching(false);
     }
   }
 

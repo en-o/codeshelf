@@ -7,6 +7,7 @@ import { getBranches, checkoutBranch, createBranch, gitFetch } from "@/services/
 interface BranchSwitchModalProps {
   projectPath: string;
   currentBranch: string;
+  initialCreateMode?: boolean;
   onClose: () => void;
   onBranchChange: () => void;
 }
@@ -14,6 +15,7 @@ interface BranchSwitchModalProps {
 export function BranchSwitchModal({
   projectPath,
   currentBranch,
+  initialCreateMode = false,
   onClose,
   onBranchChange,
 }: BranchSwitchModalProps) {
@@ -21,9 +23,17 @@ export function BranchSwitchModal({
   const [loading, setLoading] = useState(true);
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [showCreateForm, setShowCreateForm] = useState(initialCreateMode);
   const [newBranchName, setNewBranchName] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   useEffect(() => {
     loadBranches();
@@ -175,6 +185,7 @@ export function BranchSwitchModal({
                   value={newBranchName}
                   onChange={(e) => setNewBranchName(e.target.value)}
                   placeholder="feature/my-new-feature"
+                  autoFocus={showCreateForm}
                   className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-transparent"
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
@@ -250,15 +261,10 @@ export function BranchSwitchModal({
                   </h4>
                   <div className="space-y-1">
                     {filteredRemoteBranches.map((branch) => {
-                      // Extract branch name without remote prefix
-                      const branchName = branch.name.includes("/")
-                        ? branch.name.split("/").slice(1).join("/")
-                        : branch.name;
-
                       return (
                         <button
                           key={branch.name}
-                          onClick={() => handleCheckout(branchName)}
+                          onClick={() => handleCheckout(branch.name)}
                           disabled={switching}
                           className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left hover:bg-gray-50 text-gray-600 transition-all"
                         >

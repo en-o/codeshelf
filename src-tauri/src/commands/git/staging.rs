@@ -36,9 +36,25 @@ pub async fn git_add(path: String, files: Vec<String>) -> AppResult<String> {
     }
 }
 
+fn has_head_commit(path: &str) -> bool {
+    run_git_command(path, &["rev-parse", "--verify", "HEAD"]).is_ok()
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn git_unstage(path: String, files: Vec<String>) -> AppResult<String> {
+    // 全新仓库（git init 后尚无任何 commit）没有 HEAD，git reset HEAD 会报 ambiguous argument 'HEAD'，
+    // 此时应使用 git rm --cached 仅从暂存区移除（不动工作区文件）。
+    if !has_head_commit(&path) {
+        return if files.is_empty() {
+            run_git_command(&path, &["rm", "--cached", "-r", "--", "."])
+        } else {
+            let mut args = vec!["rm", "--cached", "-r", "--"];
+            args.extend(files.iter().map(|s| s.as_str()));
+            run_git_command(&path, &args)
+        };
+    }
+
     if files.is_empty() {
         run_git_command(&path, &["reset", "HEAD"])
     } else {
@@ -62,9 +78,18 @@ pub async fn git_discard_files(
     }
 
     if include_untracked {
-        let mut args = vec!["clean", "-f", "--"];
+        // `-d` 确保未跟踪目录也能被一并清理
+        let mut args = vec!["clean", "-fd", "--"];
         args.extend(files.iter().map(|s| s.as_str()));
         run_git_command(&path, &args)
+    } else if !has_head_commit(&path) {
+        // 尚无 HEAD 的新仓库没有可 restore 的基线，先从暂存区移出并清理未跟踪文件
+        let mut unstage_args = vec!["rm", "--cached", "-r", "--"];
+        unstage_args.extend(files.iter().map(|s| s.as_str()));
+        run_git_command(&path, &unstage_args)?;
+        let mut clean_args = vec!["clean", "-fd", "--"];
+        clean_args.extend(files.iter().map(|s| s.as_str()));
+        run_git_command(&path, &clean_args)
     } else {
         let mut args = vec!["restore", "--staged", "--worktree", "--"];
         args.extend(files.iter().map(|s| s.as_str()));
