@@ -10,7 +10,7 @@ import type { EditorConfig } from "@/stores/editorsStore";
  *
  * 没有任何一项带标志时（历史数据）退回第一项，保持行为可预期。
  */
-function getDefaultEditor(editors: EditorConfig[]): EditorConfig | undefined {
+export function getDefaultEditor(editors: EditorConfig[]): EditorConfig | undefined {
   return editors.find((e) => e.is_default) ?? editors[0];
 }
 

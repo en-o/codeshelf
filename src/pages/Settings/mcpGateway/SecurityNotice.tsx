@@ -58,8 +58,8 @@ export function SecurityNotice({ status, host, keys }: Props) {
           key={i}
           className={`flex items-start gap-2 text-xs rounded-lg border p-3 ${
             msg.tone === "danger"
-              ? "border-red-200 bg-red-50 text-red-700"
-              : "border-amber-200 bg-amber-50 text-amber-700"
+              ? "border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300"
+              : "border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300"
           }`}
         >
           {msg.tone === "danger"

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Info, MousePointerClick } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 
 interface ShellContextMenuState {
   supported: boolean;
@@ -11,9 +12,13 @@ interface ShellContextMenuState {
 
 interface ShellIntegrationSettingsProps {
   onClose?: () => void;
+  onStatusChange?: () => void;
 }
 
-export function ShellIntegrationSettings({ onClose }: ShellIntegrationSettingsProps) {
+export function ShellIntegrationSettings({
+  onClose,
+  onStatusChange,
+}: ShellIntegrationSettingsProps) {
   const [state, setState] = useState<ShellContextMenuState | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -29,9 +34,9 @@ export function ShellIntegrationSettings({ onClose }: ShellIntegrationSettingsPr
       await invoke("set_shell_context_menu", { enabled });
       setState((s) => (s ? { ...s, registered: enabled } : s));
       showToast("success", enabled ? "已添加右键菜单" : "已移除右键菜单");
+      onStatusChange?.();
     } catch (e) {
-      // Tauri 抛回来的是纯字符串，不是 Error 实例
-      showToast("error", typeof e === "string" && e ? e : e instanceof Error ? e.message : "操作失败");
+      showToast("error", errMsg(e, "操作失败"));
     } finally {
       setBusy(false);
     }
@@ -43,8 +48,9 @@ export function ShellIntegrationSettings({ onClose }: ShellIntegrationSettingsPr
       await invoke("set_shell_context_menu", { enabled: true });
       setState((s) => (s ? { ...s, registered: true } : s));
       showToast("success", "右键菜单已重新注册");
+      onStatusChange?.();
     } catch (e) {
-      showToast("error", typeof e === "string" && e ? e : e instanceof Error ? e.message : "修复失败");
+      showToast("error", errMsg(e, "修复失败"));
     } finally {
       setBusy(false);
     }
@@ -67,7 +73,7 @@ export function ShellIntegrationSettings({ onClose }: ShellIntegrationSettingsPr
       {state?.supported ? (
         <div className="flex items-center justify-between gap-3 p-3 bg-gray-100 rounded-lg">
           <div className="flex items-center gap-2">
-            <MousePointerClick className="w-4 h-4 text-gray-500" />
+            <MousePointerClick className="w-4 h-4 text-gray-500 flex-shrink-0" />
             <div>
               <div className="text-sm text-gray-900">在资源管理器中显示「添加到 CodeShelf」</div>
               <div className="text-xs text-gray-500 mt-0.5">
@@ -80,7 +86,7 @@ export function ShellIntegrationSettings({ onClose }: ShellIntegrationSettingsPr
               <button
                 disabled={busy}
                 onClick={repair}
-                className="py-1.5 px-3 rounded-lg text-sm font-medium bg-white text-gray-700 hover:bg-gray-50 border border-gray-200 transition-all disabled:opacity-50"
+                className="py-1.5 px-3 rounded-lg text-sm font-medium bg-white text-gray-700 hover:bg-gray-50 dark:hover:bg-slate-700 border border-gray-200 transition-all disabled:opacity-50"
               >
                 重新注册
               </button>
@@ -90,7 +96,7 @@ export function ShellIntegrationSettings({ onClose }: ShellIntegrationSettingsPr
               onClick={() => toggle(!state.registered)}
               className={`py-1.5 px-3 rounded-lg text-sm font-medium transition-all disabled:opacity-50 ${
                 state.registered
-                  ? "bg-gray-200 text-gray-900 hover:bg-gray-300"
+                  ? "bg-gray-200 dark:bg-slate-700 text-gray-900 dark:text-gray-100 hover:bg-gray-300 dark:hover:bg-slate-600"
                   : "bg-blue-500 text-white hover:bg-blue-600"
               }`}
             >

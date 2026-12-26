@@ -14,8 +14,8 @@ export function AppearanceSettings({ onClose }: AppearanceSettingsProps) {
   );
 
   const themes = [
-    { value: "light" as Theme, label: "浅色", icon: Sun, description: "明亮的界面主题" },
-    { value: "dark" as Theme, label: "深色", icon: Moon, description: "暗色界面主题" },
+    { value: "light" as Theme, label: "浅色", icon: Sun, description: "明亮清晰的日间界面" },
+    { value: "dark" as Theme, label: "深色", icon: Moon, description: "柔和护眼的暗色界面" },
   ];
 
   return (
@@ -41,13 +41,13 @@ export function AppearanceSettings({ onClose }: AppearanceSettingsProps) {
               onClick={() => setTheme(value)}
               className={`flex flex-col items-center gap-3 p-4 rounded-xl border-2 transition-all ${
                 isSelected
-                  ? "border-blue-500 bg-blue-50"
-                  : "border-gray-200 hover:border-blue-500/50 hover:bg-gray-50"
+                  ? "border-blue-500 bg-blue-50 dark:bg-blue-950"
+                  : "border-gray-200 hover:border-blue-400 hover:bg-gray-50 dark:hover:bg-slate-800"
               }`}
             >
               <div
                 className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
-                  isSelected ? "bg-blue-500 text-white" : "bg-gray-100 text-gray-400"
+                  isSelected ? "bg-blue-500 text-white" : "bg-gray-100 text-gray-500"
                 }`}
               >
                 <Icon className="w-6 h-6" />
@@ -55,7 +55,7 @@ export function AppearanceSettings({ onClose }: AppearanceSettingsProps) {
               <div className="text-center">
                 <div
                   className={`font-semibold ${
-                    isSelected ? "text-blue-500" : "text-gray-900"
+                    isSelected ? "text-blue-600 dark:text-blue-300" : "text-gray-900"
                   }`}
                 >
                   {label}
@@ -70,16 +70,16 @@ export function AppearanceSettings({ onClose }: AppearanceSettingsProps) {
       <div className="flex items-start gap-2 p-3 bg-gray-100 rounded-lg">
         <Monitor className="w-4 h-4 text-gray-500 flex-shrink-0 mt-0.5" />
         <p className="text-xs text-gray-500">
-          主题设置会自动保存并应用到整个应用程序。选择适合您工作环境的主题模式。
+          主题设置会自动保存并应用到整个应用程序。也可以直接点击左侧边栏底部的太阳/月亮图标快速切换。
         </p>
       </div>
 
       {IS_MAC && (
         <div className="pt-3 border-t border-gray-200">
           <h4 className="text-sm font-semibold text-gray-900 mb-2">macOS 选项</h4>
-          <div className="flex items-center justify-between p-3 rounded-lg border border-gray-200 hover:border-blue-500/40 transition-colors">
+          <div className="flex items-center justify-between p-3 rounded-lg border border-gray-200 hover:border-blue-400 transition-colors">
             <div className="flex items-start gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-blue-50 text-blue-500 flex items-center justify-center flex-shrink-0">
+              <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950 text-blue-500 dark:text-blue-400 flex items-center justify-center flex-shrink-0">
                 <Dock className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -93,7 +93,7 @@ export function AppearanceSettings({ onClose }: AppearanceSettingsProps) {
             <button
               onClick={() => setShowDockIcon(!showDockIcon)}
               className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors flex-shrink-0 ml-3 ${
-                showDockIcon ? "bg-blue-500" : "bg-gray-300"
+                showDockIcon ? "bg-blue-500" : "bg-gray-300 dark:bg-slate-600"
               }`}
               title={showDockIcon ? "已开启" : "已关闭"}
             >

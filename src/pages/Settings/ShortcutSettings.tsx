@@ -1,9 +1,11 @@
 import { useState, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { RotateCcw, Keyboard, Pencil, X, Globe, AlertTriangle } from "lucide-react";
-import { Button } from "@/components/ui";
+import { RotateCcw, Keyboard, Pencil, X, Globe, AlertTriangle, Sparkles } from "lucide-react";
+import { Button, showToast, Tip } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { IS_MAC, IS_WINDOWS } from "@/utils/platform";
+import { errMsg } from "@/utils/errMsg";
 import {
   DEFAULT_APP_SHORTCUTS,
   displayKeys,
@@ -16,7 +18,6 @@ interface ShortcutSettingsProps {
   onClose?: () => void;
 }
 
-// 快捷键分组定义
 const GROUPS: { label: string; ids: string[] }[] = [
   {
     label: "全局",
@@ -44,6 +45,17 @@ const GROUPS: { label: string; ids: string[] }[] = [
   },
 ];
 
+const BUILTIN_SHORTCUTS: { label: string; description: string; keys: string }[] = [
+  { label: "命令面板 / 全局跳转", description: "快速切换页面、项目或任意工具", keys: "ctrl+k" },
+  { label: "聚焦书架搜索", description: "在书架页面直接按斜杠定位搜索框", keys: "/" },
+  {
+    label: "工具后退 / 前进",
+    description: "在已打开的多个工具之间快速来回切换",
+    keys: IS_MAC ? "ctrl+[" : "alt+left",
+  },
+  { label: "关闭弹窗 / 退出批量", description: "关闭当前弹窗或取消书架批量选择", keys: "escape" },
+];
+
 function getConflictWarning(keys: string): string | null {
   if (!IS_WINDOWS) return null;
   const parts = keys.toLowerCase().split("+");
@@ -65,23 +77,48 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
     return shortcuts.find((s) => s.id === id);
   }
 
-  async function saveAll(updated: AppShortcutBinding[]) {
+  function findDuplicateConflict(updated: AppShortcutBinding[]): string | null {
+    const seen = new Map<string, string>();
+    for (const item of updated) {
+      if (!item.enabled) continue;
+      const norm = item.keys.trim().toLowerCase();
+      if (!norm) continue;
+      const prev = seen.get(norm);
+      if (prev) {
+        return `「${item.label}」与「${prev}」的快捷键 ${displayKeys(item.keys)} 冲突`;
+      }
+      seen.set(norm, item.label);
+    }
+    return null;
+  }
+
+  async function saveAll(updated: AppShortcutBinding[], successMsg?: string) {
+    const conflict = findDuplicateConflict(updated);
+    if (conflict) {
+      showToast("warning", "快捷键冲突", conflict);
+      return;
+    }
+
+    const previous = appShortcuts;
     setAppShortcuts(updated);
     try {
       await invoke("save_app_shortcuts", { shortcuts: updated });
+      if (successMsg) {
+        showToast("success", successMsg);
+      }
     } catch (err) {
-      console.error("保存快捷键配置失败:", err);
+      // 后端拒绝（例如冲突或写盘失败）时必须回滚前端状态并提示用户
+      setAppShortcuts(previous);
+      showToast("error", "保存快捷键失败", errMsg(err, "配置未写入磁盘，已恢复原设置"));
     }
   }
 
-  // 开始录制
   function startCapture(id: string) {
     setEditingId(id);
     setPreview("");
     setTimeout(() => captureRef.current?.focus(), 0);
   }
 
-  // 按键捕获
   function handleCaptureKeyDown(e: React.KeyboardEvent) {
     e.preventDefault();
     e.stopPropagation();
@@ -94,15 +131,13 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
 
     const keys = eventToKeys(e);
     if (keys) {
-      // 完成捕获
       const updated = shortcuts.map((s) =>
         s.id === editingId ? { ...s, keys } : s
       );
-      saveAll(updated);
+      void saveAll(updated, "快捷键已更新");
       setEditingId(null);
       setPreview("");
     } else {
-      // 仅修饰键，显示预览
       setPreview(eventToModifierPreview(e));
     }
   }
@@ -110,36 +145,35 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
   function handleCaptureKeyUp(e: React.KeyboardEvent) {
     e.preventDefault();
     if (!editingId) return;
-    // 更新修饰键预览
-    const parts: string[] = [];
-    if (e.ctrlKey || e.metaKey) parts.push("ctrl");
-    if (e.altKey) parts.push("alt");
-    if (e.shiftKey) parts.push("shift");
-    setPreview(parts.length > 0 ? displayKeys(parts.join("+")) + " + ..." : "");
+    // 与 eventToKeys / eventToModifierPreview 保持完全一致的平台修饰键规则
+    setPreview(eventToModifierPreview(e));
   }
 
-  // 切换启用/禁用
   function toggleEnabled(id: string) {
     const updated = shortcuts.map((s) =>
       s.id === id ? { ...s, enabled: !s.enabled } : s
     );
-    saveAll(updated);
+    void saveAll(updated);
   }
 
-  // 切换全局/应用内
   function toggleGlobal(id: string) {
     const updated = shortcuts.map((s) =>
       s.id === id ? { ...s, global: !s.global } : s
     );
-    saveAll(updated);
+    void saveAll(updated);
   }
 
-  // 恢复默认
-  function resetAll() {
-    saveAll(DEFAULT_APP_SHORTCUTS);
+  async function resetAll() {
+    const confirmed = await confirmDialog({
+      title: "恢复默认快捷键？",
+      description: "所有自定义键位、启用状态与全局设置都将恢复为默认值。",
+      variant: "warning",
+      confirmLabel: "恢复默认",
+    });
+    if (!confirmed) return;
+    void saveAll(DEFAULT_APP_SHORTCUTS, "已恢复默认快捷键");
   }
 
-  // 渲染按键标签
   function renderKeys(keys: string) {
     const display = displayKeys(keys);
     const parts = display
@@ -151,7 +185,7 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
         {parts.map((part, i) => (
           <span key={i} className="inline-flex items-center gap-1">
             {i > 0 && <span className="text-gray-400 text-xs">+</span>}
-            <kbd className="px-1.5 py-0.5 text-xs font-mono bg-gray-100 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded shadow-sm text-gray-700 dark:text-gray-300 min-w-[1.5rem] text-center">
+            <kbd className="px-1.5 py-0.5 text-xs font-mono bg-gray-100 border border-gray-300 dark:border-slate-600 rounded shadow-sm text-gray-700 min-w-[1.5rem] text-center">
               {part}
             </kbd>
           </span>
@@ -161,11 +195,9 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
   }
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-4">
-        <h3 className="text-base font-semibold text-gray-900 dark:text-white">
-          快捷键设置
-        </h3>
+    <div className="space-y-4">
+      <div className="flex items-center justify-between pb-3 border-b border-gray-200">
+        <h4 className="text-sm font-semibold text-gray-900">可自定义快捷键</h4>
         <div className="flex items-center gap-2">
           <Button variant="ghost" size="sm" onClick={resetAll}>
             <RotateCcw size={14} className="mr-1" />
@@ -174,7 +206,7 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
           {onClose && (
             <button
               onClick={onClose}
-              className="text-sm text-blue-500 hover:text-blue-700"
+              className="text-xs text-gray-500 hover:text-blue-500 transition-colors"
             >
               收起
             </button>
@@ -191,25 +223,25 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
 
           return (
             <div key={group.label}>
-              <h4 className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-2">
+              <h4 className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-2">
                 {group.label}
               </h4>
-              <div className="re-card overflow-hidden divide-y divide-gray-100 dark:divide-gray-800">
+              <div className="border border-gray-200 rounded-xl overflow-hidden divide-y divide-gray-100 bg-white">
                 {groupShortcuts.map((shortcut) => (
                   <div
                     key={shortcut.id}
-                    className="flex items-center gap-3 px-4 py-2.5 group"
+                    className={`flex items-center gap-3 px-4 py-2.5 transition-colors ${
+                      shortcut.enabled ? "" : "opacity-60"
+                    }`}
                   >
                     {/* 标签 */}
                     <div className="flex-1 min-w-0">
-                      <div className="text-sm text-gray-700 dark:text-gray-300">
-                        {shortcut.label}
-                      </div>
-                      <div className="text-xs text-gray-400 truncate">
+                      <div className="text-sm text-gray-900">{shortcut.label}</div>
+                      <div className="text-xs text-gray-500 truncate">
                         {shortcut.description}
                       </div>
                       {getConflictWarning(shortcut.keys) && (
-                        <div className="flex items-center gap-1 mt-0.5 text-xs text-amber-500 dark:text-amber-400">
+                        <div className="flex items-center gap-1 mt-0.5 text-xs text-amber-600 dark:text-amber-400">
                           <AlertTriangle size={11} className="flex-shrink-0" />
                           <span>{getConflictWarning(shortcut.keys)}</span>
                         </div>
@@ -228,14 +260,14 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
                             setEditingId(null);
                             setPreview("");
                           }}
-                          className="flex items-center gap-2 px-3 py-1.5 text-sm border-2 border-blue-400 dark:border-blue-500 rounded-lg bg-blue-50/50 dark:bg-blue-900/10 animate-pulse focus:outline-none min-w-[160px]"
+                          className="flex items-center gap-2 px-3 py-1.5 text-sm border-2 border-blue-400 dark:border-blue-500 rounded-lg bg-blue-50 dark:bg-blue-950 animate-pulse focus:outline-none min-w-[160px]"
                         >
                           <Keyboard
                             size={14}
                             className="text-blue-500 flex-shrink-0"
                           />
-                          <span className="text-blue-600 dark:text-blue-400 text-xs">
-                            {preview || "按下快捷键组合..."}
+                          <span className="text-blue-600 dark:text-blue-300 text-xs">
+                            {preview || "按下快捷键组合 (Esc 取消)"}
                           </span>
                         </div>
                       ) : (
@@ -246,58 +278,67 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
                     {/* 操作按钮 */}
                     <div className="flex items-center gap-1 flex-shrink-0">
                       {editingId === shortcut.id ? (
-                        <button
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setEditingId(null);
-                            setPreview("");
-                          }}
-                          className="p-1 text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800 rounded"
-                          title="取消"
-                        >
-                          <X size={14} />
-                        </button>
+                        <Tip label="取消录制">
+                          <button
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setEditingId(null);
+                              setPreview("");
+                            }}
+                            className="p-1.5 text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded"
+                          >
+                            <X size={14} />
+                          </button>
+                        </Tip>
                       ) : (
-                        <button
-                          onClick={() => startCapture(shortcut.id)}
-                          className="p-1 text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded opacity-0 group-hover:opacity-100 transition-opacity"
-                          title="修改快捷键"
-                        >
-                          <Pencil size={13} />
-                        </button>
+                        <Tip label="修改快捷键" hint="点击后直接按下目标组合键">
+                          <button
+                            onClick={() => startCapture(shortcut.id)}
+                            className="p-1.5 text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-950 rounded transition-colors"
+                          >
+                            <Pencil size={13} />
+                          </button>
+                        </Tip>
                       )}
 
-                      {/* 全局快捷键切换 */}
-                      <button
-                        onClick={() => toggleGlobal(shortcut.id)}
-                        className={`p-1 rounded transition-colors ${
+                      <Tip
+                        label={shortcut.global ? "全局快捷键（已开启）" : "仅窗口内生效"}
+                        hint={
                           shortcut.global
-                            ? "text-green-500 hover:text-green-600 bg-green-50 dark:bg-green-900/20"
-                            : "text-gray-300 dark:text-gray-600 hover:text-gray-500 dark:hover:text-gray-400 opacity-0 group-hover:opacity-100"
-                        }`}
-                        title={shortcut.global ? "全局快捷键（最小化/托盘时也生效）" : "仅窗口内生效，点击设为全局"}
+                            ? "最小化或藏入托盘时也能触发，点击改为仅窗口内"
+                            : "点击设为全局，后台或托盘状态下也可直接触发"
+                        }
                       >
-                        <Globe size={13} />
-                      </button>
-
-                      {/* 启用/禁用开关 */}
-                      <button
-                        onClick={() => toggleEnabled(shortcut.id)}
-                        className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ml-1 ${
-                          shortcut.enabled
-                            ? "bg-blue-500"
-                            : "bg-gray-300 dark:bg-gray-600"
-                        }`}
-                        title={shortcut.enabled ? "已启用" : "已禁用"}
-                      >
-                        <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                            shortcut.enabled
-                              ? "translate-x-[18px]"
-                              : "translate-x-[3px]"
+                        <button
+                          onClick={() => toggleGlobal(shortcut.id)}
+                          className={`p-1.5 rounded transition-colors ${
+                            shortcut.global
+                              ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 hover:bg-emerald-100 dark:hover:bg-emerald-900"
+                              : "text-gray-400 hover:text-gray-600 hover:bg-gray-100"
                           }`}
-                        />
-                      </button>
+                        >
+                          <Globe size={13} />
+                        </button>
+                      </Tip>
+
+                      <Tip label={shortcut.enabled ? "已启用，点击禁用" : "已禁用，点击启用"}>
+                        <button
+                          onClick={() => toggleEnabled(shortcut.id)}
+                          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ml-1 ${
+                            shortcut.enabled
+                              ? "bg-blue-500"
+                              : "bg-gray-300 dark:bg-slate-600"
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                              shortcut.enabled
+                                ? "translate-x-[18px]"
+                                : "translate-x-[3px]"
+                            }`}
+                          />
+                        </button>
+                      </Tip>
                     </div>
                   </div>
                 ))}
@@ -307,9 +348,35 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
         })}
       </div>
 
-      <p className="text-xs text-gray-400 mt-4">
-        {IS_MAC ? "Ctrl 对应 Command 键。" : ""}
-        点击 <Globe size={11} className="inline -mt-0.5 text-green-500" /> 可将快捷键设为全局，最小化或托盘状态下也能触发。在输入框中不会触发快捷键。
+      {/* 内置快捷键速查 */}
+      <div className="pt-2 border-t border-gray-200 space-y-2">
+        <h4 className="text-xs font-medium text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+          <Sparkles size={12} className="text-blue-500" />
+          内置快捷键速查（无需配置）
+        </h4>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {BUILTIN_SHORTCUTS.map((item) => (
+            <div
+              key={item.label}
+              className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-gray-50 border border-gray-200"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-gray-900 truncate">{item.label}</div>
+                <div className="text-[11px] text-gray-500 truncate">{item.description}</div>
+              </div>
+              <div className="flex-shrink-0">
+                {item.label.includes("后退")
+                  ? renderKeys(IS_MAC ? "ctrl+[" : "alt+left")
+                  : renderKeys(item.keys)}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <p className="text-xs text-gray-500">
+        {IS_MAC ? "macOS 下 Ctrl 自动映射为 Command 键。" : ""}
+        点击 <Globe size={11} className="inline -mt-0.5 text-emerald-500" /> 可将快捷键设为全局，最小化或托盘状态下也能触发。在输入框中不会触发窗口内快捷键。
       </p>
     </div>
   );

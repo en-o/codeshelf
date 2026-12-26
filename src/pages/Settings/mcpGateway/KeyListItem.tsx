@@ -24,9 +24,9 @@ interface Props {
 }
 
 const FORMAT_TONE = {
-  ok: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  warn: "bg-amber-50 text-amber-700 border-amber-200",
-  bad: "bg-red-50 text-red-700 border-red-200",
+  ok: "bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800",
+  warn: "bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800",
+  bad: "bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800",
 } as const;
 
 /**
@@ -81,7 +81,7 @@ export function KeyListItem({ entry, httpUrl, onToggle, onRemove, onRegenerate, 
             {fmt.text}
           </span>
           {expSoon && (
-            <span className="text-[11px] rounded bg-amber-50 text-amber-600 border border-amber-200 px-1.5 py-0.5">
+            <span className="text-[11px] rounded bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-300 border border-amber-200 dark:border-amber-800 px-1.5 py-0.5">
               即将过期
             </span>
           )}

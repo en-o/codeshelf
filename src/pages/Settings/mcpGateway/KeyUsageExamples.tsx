@@ -191,7 +191,7 @@ export function KeyUsageExamples({ httpUrl, activeKey, onCopy }: Props) {
             onClick={() => setTab(ex.id)}
             className={`px-2 py-1 rounded border transition-colors ${
               tab === ex.id
-                ? "border-blue-300 bg-blue-50 text-blue-700"
+                ? "border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300"
                 : "border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-100"
             }`}
           >
@@ -201,7 +201,7 @@ export function KeyUsageExamples({ httpUrl, activeKey, onCopy }: Props) {
       </div>
 
       {!activeKey && (
-        <div className="mx-3 mt-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+        <div className="mx-3 mt-2 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded px-2 py-1">
           当前没有可用密钥，示例里的 <code className="font-mono">&lt;YOUR_MCP_KEY&gt;</code> 仅用于占位，请先生成并启用一条密钥。
         </div>
       )}

@@ -21,7 +21,7 @@ export function GatewayStatusCard({ status, fallbackUrl, busy, onRefresh, onCopy
             ? <CheckCircle2 size={16} className="text-emerald-500" />
             : <XCircle size={16} className="text-gray-400" />}
           {running ? "流式 HTTP 网关运行中" : "流式 HTTP 网关未启动"}
-          <span className="rounded bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-600">
+          <span className="rounded bg-blue-50 dark:bg-blue-950 px-2 py-0.5 text-[11px] font-medium text-blue-600 dark:text-blue-300">
             Streamable HTTP
           </span>
         </div>

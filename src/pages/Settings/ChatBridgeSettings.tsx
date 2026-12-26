@@ -21,7 +21,12 @@ interface BridgeEvent {
   message?: string;
 }
 
-export function ChatBridgeSettings() {
+interface ChatBridgeSettingsProps {
+  onClose?: () => void;
+  onStatusChange?: () => void;
+}
+
+export function ChatBridgeSettings({ onClose, onStatusChange }: ChatBridgeSettingsProps) {
   const { aiProviders } = useAiProvidersStore();
   const [enabled, setEnabled] = useState(false);
   const [relay, setRelay] = useState("");
@@ -41,7 +46,9 @@ export function ChatBridgeSettings() {
         setProviderId(s.bridge_provider_id ?? "");
         setModelId(s.bridge_model_id ?? "");
         setClientId(s.bridge_client_id ?? "");
-      } catch { /* ignore */ }
+      } catch {
+        /* ignore */
+      }
     })();
   }, []);
 
@@ -63,16 +70,21 @@ export function ChatBridgeSettings() {
     };
   }, []);
 
-  async function save(patch: Partial<AppSettings>) {
+  async function save(patch: Partial<AppSettings>): Promise<boolean> {
     try {
       await invoke("save_app_settings", { input: patch });
+      return true;
     } catch (e) {
       showToast("error", errMsg(e, "保存失败"));
+      return false;
     }
   }
 
   async function handleTest() {
-    if (!relay.trim()) { showToast("warning", "先填中继地址"); return; }
+    if (!relay.trim()) {
+      showToast("warning", "先填中继地址");
+      return;
+    }
     setTesting(true);
     setTestResult(null);
     try {
@@ -90,14 +102,27 @@ export function ChatBridgeSettings() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h3 className="text-lg font-semibold flex items-center gap-2">
-          <Link2 size={18} /> 聊天软件桥接
-        </h3>
-        <p className="text-xs text-gray-500 mt-1">
-          参考 OpenClaw 模式：外部聊天平台（飞书/钉钉/企微）→ 中继服务 → CodeShelf → 用本地 LLM 回复 → 中继回发给聊天平台。<br />
-          需要中继服务实现：<code className="font-mono bg-gray-100 px-1">GET /pending?clientId=</code>、<code className="font-mono bg-gray-100 px-1">POST /reply</code>、<code className="font-mono bg-gray-100 px-1">GET /health</code>。
-        </p>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-base font-semibold flex items-center gap-2 text-gray-900">
+            <Link2 size={18} /> 聊天软件桥接
+          </h3>
+          <p className="text-xs text-gray-500 mt-1">
+            参考 OpenClaw 模式：外部聊天平台（飞书/钉钉/企微）→ 中继服务 → CodeShelf → 用本地 LLM 回复 → 中继回发给聊天平台。
+            <br />
+            需要中继服务实现：<code className="font-mono bg-gray-100 px-1 rounded">GET /pending?clientId=</code>、
+            <code className="font-mono bg-gray-100 px-1 rounded">POST /reply</code>、
+            <code className="font-mono bg-gray-100 px-1 rounded">GET /health</code>。
+          </p>
+        </div>
+        {onClose && (
+          <button
+            onClick={onClose}
+            className="text-xs text-gray-500 hover:text-blue-500 transition-colors flex-shrink-0"
+          >
+            收起
+          </button>
+        )}
       </div>
 
       <label className="flex items-center gap-3 cursor-pointer select-none">
@@ -107,11 +132,16 @@ export function ChatBridgeSettings() {
           onChange={async (e) => {
             const v = e.target.checked;
             setEnabled(v);
-            await save({ chat_bridge_enabled: v });
-            showToast("info", v ? "桥接已启用（每 10s 拉取一次）" : "桥接已禁用");
+            const ok = await save({ chat_bridge_enabled: v });
+            if (ok) {
+              showToast("info", v ? "桥接已启用（每 10s 拉取一次）" : "桥接已禁用");
+              onStatusChange?.();
+            } else {
+              setEnabled(!v);
+            }
           }}
         />
-        <span className="text-sm">启用聊天软件桥接</span>
+        <span className="text-sm text-gray-900">启用聊天软件桥接</span>
       </label>
 
       <div className="space-y-3">
@@ -119,14 +149,14 @@ export function ChatBridgeSettings() {
           OpenClaw 中继地址
           <div className="flex gap-2 mt-1">
             <input
-              className="flex-1 border border-gray-200 rounded px-2 py-1.5 text-sm font-mono"
+              className="flex-1 border border-gray-200 rounded px-2.5 py-1.5 text-sm font-mono"
               placeholder="https://relay.example.com"
               value={relay}
               onChange={(e) => setRelay(e.target.value)}
-              onBlur={() => save({ openclaw_relay_endpoint: relay.trim() })}
+              onBlur={() => void save({ openclaw_relay_endpoint: relay.trim() })}
             />
             <button
-              className="px-3 py-1.5 text-xs border border-gray-200 rounded hover:bg-gray-50 disabled:opacity-60"
+              className="px-3 py-1.5 text-xs border border-gray-200 rounded hover:bg-gray-50 dark:hover:bg-slate-700 disabled:opacity-60 text-gray-700"
               onClick={handleTest}
               disabled={testing}
             >
@@ -135,9 +165,11 @@ export function ChatBridgeSettings() {
           </div>
           {testResult && (
             <div className="mt-2 text-[11px] text-gray-600 flex items-start gap-1">
-              {testResult.startsWith("HTTP 2")
-                ? <CheckCircle2 size={12} className="text-emerald-500 mt-0.5" />
-                : <XCircle size={12} className="text-red-500 mt-0.5" />}
+              {testResult.startsWith("HTTP 2") ? (
+                <CheckCircle2 size={12} className="text-emerald-500 mt-0.5 flex-shrink-0" />
+              ) : (
+                <XCircle size={12} className="text-red-500 mt-0.5 flex-shrink-0" />
+              )}
               <span className="font-mono break-all">{testResult}</span>
             </div>
           )}
@@ -153,11 +185,15 @@ export function ChatBridgeSettings() {
                 const v = e.target.value;
                 setProviderId(v);
                 setModelId("");
-                save({ bridge_provider_id: v, bridge_model_id: "" });
+                void save({ bridge_provider_id: v, bridge_model_id: "" });
               }}
             >
               <option value="">选择供应商</option>
-              {enabledProviders.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {enabledProviders.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
             </select>
           </label>
 
@@ -169,13 +205,17 @@ export function ChatBridgeSettings() {
               onChange={(e) => {
                 const v = e.target.value;
                 setModelId(v);
-                save({ bridge_model_id: v });
+                void save({ bridge_model_id: v });
               }}
             >
               <option value="">选择模型</option>
-              {currentProvider?.models.filter((m) => m.enabled).map((m) => (
-                <option key={m.id} value={m.id}>{m.model}</option>
-              ))}
+              {currentProvider?.models
+                .filter((m) => m.enabled)
+                .map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.model}
+                  </option>
+                ))}
             </select>
           </label>
         </div>
@@ -183,18 +223,18 @@ export function ChatBridgeSettings() {
         <label className="block text-xs text-gray-700">
           客户端标识（clientId，用于中继区分哪台设备）
           <input
-            className="mt-1 w-full border border-gray-200 rounded px-2 py-1.5 text-sm font-mono"
+            className="mt-1 w-full border border-gray-200 rounded px-2.5 py-1.5 text-sm font-mono"
             placeholder="codeshelf-默认"
             value={clientId}
             onChange={(e) => setClientId(e.target.value)}
-            onBlur={() => save({ bridge_client_id: clientId.trim() })}
+            onBlur={() => void save({ bridge_client_id: clientId.trim() })}
           />
         </label>
 
         {enabled && (!relay.trim() || !providerId || !modelId) && (
-          <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 flex items-start gap-2">
-            <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" />
-            桥接已启用，但缺少必要配置（中继地址/provider/model）。填齐后每 10s 自动拉取 pending。
+          <div className="text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded p-2.5 flex items-start gap-2">
+            <AlertTriangle size={14} className="flex-shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            桥接已启用，但缺少必要配置（中继地址 / Provider / Model）。填齐后每 10s 自动拉取 pending。
           </div>
         )}
       </div>
@@ -204,13 +244,24 @@ export function ChatBridgeSettings() {
         {events.length === 0 && <div className="text-xs text-gray-400">暂无事件</div>}
         <div className="space-y-1 max-h-[260px] overflow-auto">
           {events.map((e, idx) => (
-            <div key={idx} className="text-[11px] border border-gray-200 rounded px-2 py-1 flex items-start gap-2">
-              {e.kind === "inbound" && <ArrowDown size={12} className="text-blue-500 mt-0.5 flex-shrink-0" />}
-              {e.kind === "outbound" && <ArrowUp size={12} className="text-emerald-500 mt-0.5 flex-shrink-0" />}
-              {e.kind === "error" && <XCircle size={12} className="text-red-500 mt-0.5 flex-shrink-0" />}
+            <div
+              key={idx}
+              className="text-[11px] border border-gray-200 rounded px-2 py-1.5 flex items-start gap-2"
+            >
+              {e.kind === "inbound" && (
+                <ArrowDown size={12} className="text-blue-500 mt-0.5 flex-shrink-0" />
+              )}
+              {e.kind === "outbound" && (
+                <ArrowUp size={12} className="text-emerald-500 mt-0.5 flex-shrink-0" />
+              )}
+              {e.kind === "error" && (
+                <XCircle size={12} className="text-red-500 mt-0.5 flex-shrink-0" />
+              )}
               <div className="flex-1 min-w-0">
                 {e.id && <div className="text-gray-400 font-mono text-[10px]">{e.id}</div>}
-                <div className="break-words whitespace-pre-wrap">{e.content ?? e.message ?? ""}</div>
+                <div className="break-words whitespace-pre-wrap text-gray-700">
+                  {e.content ?? e.message ?? ""}
+                </div>
               </div>
             </div>
           ))}

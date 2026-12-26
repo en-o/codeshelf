@@ -1,7 +1,9 @@
 import { useMemo } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { ExternalLink, Server } from "lucide-react";
 import { showToast } from "@/components/ui";
 import { confirmDialog } from "@/components/common/useConfirm";
+import { errMsg } from "@/utils/errMsg";
 import {
   ClientAuthGuide,
   ConfigBlock,
@@ -19,6 +21,11 @@ import {
   useMcpGateway,
 } from "./mcpGateway";
 
+interface McpGatewaySettingsProps {
+  onClose?: () => void;
+  onStatusChange?: () => void;
+}
+
 /**
  * MCP Gateway 设置页面（顶层编排）：
  * - 业务状态由 useMcpGateway hook 管理；本组件只负责把数据派发给各小组件，
@@ -26,10 +33,19 @@ import {
  * - 默认所有展示的客户端配置都采用「Authorization: Bearer」标头鉴权，
  *   兼容性最好；查询参数版本仅作为兜底，给不支持自定义标头的客户端使用。
  */
-export function McpGatewaySettings() {
+export function McpGatewaySettings({ onClose, onStatusChange }: McpGatewaySettingsProps) {
   const {
-    status, host, setHost, port, setPort, keys, busy,
-    refresh, startGateway, stopGateway, saveKeys,
+    status,
+    host,
+    setHost,
+    port,
+    setPort,
+    keys,
+    busy,
+    refresh,
+    startGateway,
+    stopGateway,
+    saveKeys,
   } = useMcpGateway();
 
   const activeKeys = useMemo(() => keys.filter(isActiveKey), [keys]);
@@ -54,9 +70,8 @@ export function McpGatewaySettings() {
   }
 
   async function handleStart() {
-    // 后端 ensure_gateway_key 会在启动前补一条自动生成的密钥，
-    // 不再存在「已启动但无鉴权」的状态，所以这里只做提示、不再拦。
     await startGateway();
+    onStatusChange?.();
     if (activeKeys.length === 0) {
       showToast("info", "已自动生成访问密钥", "网关不允许无鉴权运行，可在下方密钥列表查看并复制");
     }
@@ -73,26 +88,54 @@ export function McpGatewaySettings() {
       if (!proceed) return;
     }
     await stopGateway();
+    onStatusChange?.();
+  }
+
+  async function handleSaveKeys(nextKeys: typeof keys) {
+    await saveKeys(nextKeys);
+    onStatusChange?.();
+  }
+
+  async function openGatewayUrl() {
+    const url = status?.url || httpUrl;
+    try {
+      await invoke("open_url", { url });
+    } catch (e) {
+      showToast("error", "打开网关地址失败", errMsg(e, url));
+    }
   }
 
   return (
     <div className="space-y-5">
-      <div className="space-y-1">
-        <h3 className="text-lg font-semibold flex items-center gap-2 text-gray-900">
-          <Server size={18} /> MCP Gateway
-        </h3>
-        <p className="text-xs text-gray-500 mt-1">
-          内置在 CodeShelf 面板里的 MCP Gateway，当前传输模式为流式 HTTP。端口和访问密钥都在这里配置。
-          密钥格式为 <code className="font-mono px-1 rounded bg-gray-100">cs_mcp_v1_&lt;random&gt;_&lt;checksum&gt;</code>，
-          复制粘贴时若校验码不匹配，列表里会标红提醒。
-        </p>
+      <div className="flex items-start justify-between gap-3">
+        <div className="space-y-1">
+          <h3 className="text-base font-semibold flex items-center gap-2 text-gray-900">
+            <Server size={18} /> MCP Gateway
+          </h3>
+          <p className="text-xs text-gray-500 mt-1">
+            内置在 CodeShelf 面板里的 MCP Gateway，当前传输模式为流式 HTTP。端口和访问密钥都在这里配置。
+            密钥格式为 <code className="font-mono px-1 rounded bg-gray-100">cs_mcp_v1_&lt;random&gt;_&lt;checksum&gt;</code>，
+            复制粘贴时若校验码不匹配，列表里会标红提醒。
+          </p>
+        </div>
+        {onClose && (
+          <button
+            onClick={onClose}
+            className="text-xs text-gray-500 hover:text-blue-500 transition-colors flex-shrink-0"
+          >
+            收起
+          </button>
+        )}
       </div>
 
       <GatewayStatusCard
         status={status}
         fallbackUrl={httpUrl}
         busy={busy}
-        onRefresh={() => refresh(true)}
+        onRefresh={async () => {
+          await refresh(true);
+          onStatusChange?.();
+        }}
         onCopy={(url) => copy(url, "网关地址")}
       />
 
@@ -114,7 +157,7 @@ export function McpGatewaySettings() {
       <KeyManagerSection
         keys={keys}
         httpUrl={httpUrl}
-        onSaveKeys={saveKeys}
+        onSaveKeys={handleSaveKeys}
         onCopy={copy}
       />
 
@@ -146,14 +189,13 @@ export function McpGatewaySettings() {
       </div>
 
       {status?.running && (
-        <a
-          className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700"
-          href={status.url || httpUrl}
-          target="_blank"
-          rel="noreferrer"
+        <button
+          type="button"
+          onClick={openGatewayUrl}
+          className="inline-flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400 hover:underline"
         >
-          <ExternalLink size={13} /> 打开 MCP 网关信息
-        </a>
+          <ExternalLink size={13} /> 在浏览器中打开 MCP 网关地址
+        </button>
       )}
     </div>
   );
