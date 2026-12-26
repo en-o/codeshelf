@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { usePolling } from "@/hooks/usePolling";
+import { showToast } from "@/components/ui";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import {
@@ -190,7 +191,7 @@ export function useDockerImageTool(options: UseDockerImageToolOptions = {}) {
 
   async function generateTemplate() {
     if (!projectPath) {
-      alert("请先选择项目目录");
+      showToast("warning", "请先选择项目目录");
       return;
     }
     const content = await dockerGenerateDockerfileTemplate(projectPath, template);
@@ -201,7 +202,7 @@ export function useDockerImageTool(options: UseDockerImageToolOptions = {}) {
 
   async function generateWithAi() {
     if (!projectPath) {
-      alert("请先选择项目目录");
+      showToast("warning", "请先选择项目目录");
       return;
     }
     if (!aiReady) {
@@ -227,7 +228,7 @@ export function useDockerImageTool(options: UseDockerImageToolOptions = {}) {
 
   async function saveDockerfile() {
     if (!projectPath || !dockerfilePath.trim()) {
-      alert("请先选择项目目录并填写 Dockerfile 路径");
+      showToast("warning", "请先选择项目目录并填写 Dockerfile 路径");
       return;
     }
     await dockerWriteDockerfile(projectPath, dockerfilePath.trim(), dockerfileContent);
@@ -240,7 +241,7 @@ export function useDockerImageTool(options: UseDockerImageToolOptions = {}) {
 
   function buildImage() {
     if (!projectPath || !dockerfilePath.trim() || !imageName.trim()) {
-      alert("请填写项目目录、Dockerfile 和镜像名");
+      showToast("warning", "请填写项目目录、Dockerfile 和镜像名");
       return;
     }
     const target = fullImageName || imageName.trim();
@@ -273,7 +274,7 @@ export function useDockerImageTool(options: UseDockerImageToolOptions = {}) {
 
   function runSelectedImage(image = runImage || fullImageName) {
     if (!image.trim()) {
-      alert("请填写要运行的镜像");
+      showToast("warning", "请填写要运行的镜像");
       return;
     }
     const target = image.trim();

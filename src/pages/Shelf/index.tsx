@@ -2,6 +2,7 @@ import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } fro
 import { useShallow } from "zustand/react/shallow";
 import { ProjectCard, ScanResultDialog, ProjectDetailPanel, AddProjectDialog, AddCategoryDialog, CategorySelector, LabelSelector } from "@/components/project";
 import { FloatingCategoryBall, showToast } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import { MoreVertical, Plus, CheckSquare, Square, Trash2, Tag, Bookmark, ChevronLeft, ChevronRight } from "lucide-react";
 import { useProjectsStore } from "@/stores/projectsStore";
 import { useUiStore } from "@/stores/uiStore";
@@ -282,14 +283,14 @@ export function ShelfPage() {
         const newRepos = repos.filter(repo => !existingPaths.has(repo.path));
 
         if (newRepos.length === 0) {
-          alert("未发现新的 Git 项目");
+          showToast("info", "未发现新的 Git 项目");
         } else {
           setScanResults(newRepos);
         }
       }
     } catch (error) {
       console.error("Failed to scan directory:", error);
-      alert("扫描失败：" + error);
+      showToast("error", "扫描失败", errMsg(error));
     } finally {
       setLoading(false);
     }
@@ -384,8 +385,13 @@ export function ShelfPage() {
   async function handleBatchRemove() {
     if (selectedIds.size === 0) return;
 
-    const confirmMsg = `确定要从书架移除 ${selectedIds.size} 个项目吗？\n（项目文件不会被删除）`;
-    if (!confirm(confirmMsg)) return;
+    const ok = await confirmDialog({
+      title: `从书架移除 ${selectedIds.size} 个项目？`,
+      description: "项目仅从书架列表中移除，磁盘上的项目文件不会被删除。",
+      variant: "danger",
+      confirmLabel: "移除",
+    });
+    if (!ok) return;
 
     try {
       setLoading(true);

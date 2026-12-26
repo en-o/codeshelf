@@ -3,6 +3,8 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
+import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import {
   netcatInit,
   netcatCreateSession,
@@ -492,7 +494,7 @@ export function useNetcat() {
     } catch (err) {
       console.error("发送消息失败:", err);
       if (!dataOverride) {
-        alert(`发送消息失败: ${err}`);
+        showToast("error", "发送消息失败", errMsg(err));
       }
       return false;
     }
@@ -647,7 +649,7 @@ export function useNetcat() {
       setNewName("");
     } catch (err) {
       console.error("创建会话失败:", err);
-      alert(`创建会话失败: ${err}`);
+      showToast("error", "创建会话失败", errMsg(err));
     } finally {
       setLoading(null);
     }
@@ -666,10 +668,10 @@ export function useNetcat() {
       console.error("启动会话失败:", err);
       setSessions((prev) =>
         prev.map((s) =>
-          s.id === sessionId ? { ...s, status: "error" as const, errorMessage: String(err) } : s
+          s.id === sessionId ? { ...s, status: "error" as const, errorMessage: errMsg(err) } : s
         )
       );
-      alert(`启动会话失败: ${err}`);
+      showToast("error", "启动会话失败", errMsg(err));
     } finally {
       setLoading(null);
     }
@@ -701,7 +703,7 @@ export function useNetcat() {
       }
     } catch (err) {
       console.error("停止会话失败:", err);
-      alert(`停止会话失败: ${err}`);
+      showToast("error", "停止会话失败", errMsg(err));
     } finally {
       setLoading(null);
     }
@@ -729,7 +731,7 @@ export function useNetcat() {
       }
     } catch (err) {
       console.error("删除会话失败:", err);
-      alert(`删除会话失败: ${err}`);
+      showToast("error", "删除会话失败", errMsg(err));
     } finally {
       setLoading(null);
     }

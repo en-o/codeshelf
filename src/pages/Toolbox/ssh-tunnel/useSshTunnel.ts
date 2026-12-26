@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { usePolling } from "@/hooks/usePolling";
+import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import {
@@ -169,7 +171,7 @@ export function useSshTunnel() {
   function buildAuth(): SshAuthMethod | null {
     if (formAuthType === "key") {
       if (!formKeyPath.trim()) {
-        alert("请选择私钥文件");
+        showToast("warning", "请选择私钥文件");
         return null;
       }
       return {
@@ -180,13 +182,13 @@ export function useSshTunnel() {
     }
     if (formAuthType === "password") {
       if (!formPassword) {
-        alert("请输入密码");
+        showToast("warning", "请输入密码");
         return null;
       }
       return { type: "password", password: formPassword };
     }
     if (!formHostAlias.trim()) {
-      alert("请选择或输入 SSH config Host 别名");
+      showToast("warning", "请选择或输入 SSH config Host 别名");
       return null;
     }
     return { type: "sshConfig", hostAlias: formHostAlias.trim() };
@@ -197,12 +199,12 @@ export function useSshTunnel() {
     const remotePort = parseInt(formRemotePort);
     const sshPort = parseInt(formSshPort);
     if (!formName.trim() || Number.isNaN(localPort) || Number.isNaN(remotePort)) {
-      alert("请填写完整：名称 / 本地端口 / 远程端口");
+      showToast("warning", "请填写完整：名称 / 本地端口 / 远程端口");
       return;
     }
     if (formAuthType !== "sshConfig") {
       if (!formSshHost.trim() || Number.isNaN(sshPort) || !formSshUser.trim()) {
-        alert("请填写完整：SSH 主机 / 端口 / 用户");
+        showToast("warning", "请填写完整：SSH 主机 / 端口 / 用户");
         return;
       }
     }
@@ -233,7 +235,7 @@ export function useSshTunnel() {
       loadAll();
     } catch (err) {
       console.error("保存 SSH 隧道失败:", err);
-      alert(`保存 SSH 隧道失败: ${err}`);
+      showToast("error", "保存 SSH 隧道失败", errMsg(err));
     }
   }
 
@@ -245,7 +247,7 @@ export function useSshTunnel() {
       loadAll();
     } catch (err) {
       console.error("启动隧道失败:", err);
-      alert(`启动隧道失败: ${typeof err === "string" ? err : err instanceof Error ? err.message : String(err)}`);
+      showToast("error", "启动隧道失败", errMsg(err));
     }
   }
 
@@ -315,7 +317,7 @@ export function useSshTunnel() {
       loadAll();
     } catch (err) {
       console.error("迁移分组失败:", err);
-      alert(`迁移分组失败: ${err}`);
+      showToast("error", "迁移分组失败", errMsg(err));
     }
   }
 
@@ -350,7 +352,7 @@ export function useSshTunnel() {
 
   function openExportDialog() {
     if (tunnels.length === 0) {
-      alert("暂无可导出的隧道");
+      showToast("info", "暂无可导出的隧道");
       return;
     }
     setShowExportDialog(true);
@@ -384,7 +386,7 @@ export function useSshTunnel() {
       }
     } catch (err) {
       console.error("导出失败:", err);
-      alert(`导出失败: ${err}`);
+      showToast("error", "导出失败", errMsg(err));
     }
   }
 
@@ -433,7 +435,7 @@ export function useSshTunnel() {
           ? parsed.tunnels
           : [];
       if (list.length === 0) {
-        alert("导入文件中没有可用的隧道配置");
+        showToast("warning", "导入文件中没有可用的隧道配置");
         return;
       }
 
@@ -451,22 +453,22 @@ export function useSshTunnel() {
           }
         } catch (err) {
           console.error("导入隧道失败:", name, err);
-          failed.push(`${name}: ${err}`);
+          failed.push(`${name}: ${errMsg(err)}`);
         }
       }
       loadAll();
 
-      let msg = `导入完成：成功 ${success} 个`;
-      if (failed.length > 0) {
-        msg += `，失败 ${failed.length} 个\n${failed.join("\n")}`;
-      }
-      if (needKey.length > 0) {
-        msg += `\n\n以下隧道使用私钥认证，请编辑后重新设置「私钥路径」：\n${needKey.join("、")}`;
-      }
-      alert(msg);
+      const details: string[] = [];
+      if (failed.length > 0) details.push(`失败 ${failed.length} 个：${failed.join("；")}`);
+      if (needKey.length > 0) details.push(`以下私钥认证隧道需重新设置私钥路径：${needKey.join("、")}`);
+      showToast(
+        failed.length > 0 ? "warning" : "success",
+        `导入完成：成功 ${success} 个`,
+        details.join("；") || undefined,
+      );
     } catch (err) {
       console.error("导入失败:", err);
-      alert(`导入失败: ${err}`);
+      showToast("error", "导入失败", errMsg(err));
     }
   }
 

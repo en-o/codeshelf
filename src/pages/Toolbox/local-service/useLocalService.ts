@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { usePolling } from "@/hooks/usePolling";
+import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { open as shellOpen } from "@tauri-apps/plugin-shell";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
@@ -216,7 +218,7 @@ export function useLocalService() {
   async function handleSubmitServer() {
     const port = parseInt(formPort);
     if (!formName.trim() || isNaN(port) || !formRootDir.trim()) {
-      alert("请填写完整的配置信息");
+      showToast("warning", "请填写完整的配置信息");
       return;
     }
 
@@ -227,7 +229,7 @@ export function useLocalService() {
     const authRules = formAuthRules.filter((r) => r.path?.trim());
     const missingPassword = authRules.find((r) => !r.id && !r.password?.trim());
     if (missingPassword) {
-      alert(`访问控制规则 ${missingPassword.path} 还没设密码`);
+      showToast("warning", `访问控制规则 ${missingPassword.path} 还没设密码`);
       return;
     }
 
@@ -260,7 +262,7 @@ export function useLocalService() {
       loadAll();
     } catch (error) {
       console.error("保存服务失败:", error);
-      alert(`保存服务失败: ${error}`);
+      showToast("error", "保存服务失败", errMsg(error));
     }
   }
 
@@ -268,7 +270,7 @@ export function useLocalService() {
     const localPort = parseInt(formLocalPort);
     const remotePort = parseInt(formRemotePort);
     if (!formName.trim() || isNaN(localPort) || !formRemoteHost.trim() || isNaN(remotePort)) {
-      alert("请填写完整的配置信息");
+      showToast("warning", "请填写完整的配置信息");
       return;
     }
 
@@ -291,7 +293,7 @@ export function useLocalService() {
       loadAll();
     } catch (error) {
       console.error("保存规则失败:", error);
-      alert(`保存规则失败: ${error}`);
+      showToast("error", "保存规则失败", errMsg(error));
     }
   }
 
@@ -326,7 +328,7 @@ export function useLocalService() {
       window.open(url, "_blank");
     } catch (error) {
       console.error("启动服务失败:", error);
-      alert(`启动服务失败: ${error}`);
+      showToast("error", "启动服务失败", errMsg(error));
     }
   }
 
@@ -345,7 +347,7 @@ export function useLocalService() {
       loadAll();
     } catch (error) {
       console.error("启动转发失败:", error);
-      alert(`启动转发失败: ${error}`);
+      showToast("error", "启动转发失败", errMsg(error));
     }
   }
 
@@ -409,7 +411,7 @@ export function useLocalService() {
       });
     } catch (error) {
       console.error("生成 Nginx 配置失败:", error);
-      alert(`生成 Nginx 配置失败: ${error}`);
+      showToast("error", "生成 Nginx 配置失败", errMsg(error));
     }
   }
 
@@ -455,7 +457,7 @@ export function useLocalService() {
       await writeTextFile(path, nginxPreview.content);
     } catch (error) {
       console.error("保存 Nginx 配置失败:", error);
-      alert(`保存 Nginx 配置失败: ${error}`);
+      showToast("error", "保存 Nginx 配置失败", errMsg(error));
     }
   }
 
