@@ -1143,6 +1143,30 @@ async setSshTunnelGroup(tunnelId: string, group: string) : Promise<Result<SshTun
     else return { status: "error", error: e  as any };
 }
 },
+async getSshTunnelGroupOrder() : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_ssh_tunnel_group_order") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async reorderSshTunnelGroups(groupOrder: string[]) : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("reorder_ssh_tunnel_groups", { groupOrder }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async reorderSshTunnels(group: string, orderedIds: string[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("reorder_ssh_tunnels", { group, orderedIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async testSshTunnel(tunnelId: string) : Promise<Result<TestPortResult, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("test_ssh_tunnel", { tunnelId }) };
@@ -1237,6 +1261,30 @@ async listReverseSshConfigHosts() : Promise<Result<string[], string>> {
 async setReverseTunnelGroup(tunnelId: string, group: string) : Promise<Result<ReverseTunnel, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_reverse_tunnel_group", { tunnelId, group }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getReverseTunnelGroupOrder() : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_reverse_tunnel_group_order") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async reorderReverseTunnelGroups(groupOrder: string[]) : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("reorder_reverse_tunnel_groups", { groupOrder }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async reorderReverseTunnels(group: string, orderedIds: string[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("reorder_reverse_tunnels", { group, orderedIds }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2128,6 +2176,167 @@ async pairdropDownloadSave(url: string, savePath: string) : Promise<Result<numbe
 async pairdropUploadPath(apiBase: string, from: string, to: string, path: string, uploadId: string) : Promise<Result<UploadedFile, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("pairdrop_upload_path", { apiBase, from, to, path, uploadId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultGetStatus() : Promise<Result<VaultStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_get_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultSetupMasterPassword(password: string) : Promise<Result<VaultStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_setup_master_password", { password }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultUnlock(password: string) : Promise<Result<VaultStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_unlock", { password }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultLock() : Promise<Result<VaultStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_lock") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 修改全局主密码：在单个 SQLite 事务内原子重加密全部 `lock_mode = 'global'` 条目，
+ * `lock_mode = 'custom'` 的独立密码条目不受影响。
+ */
+async vaultChangeMasterPassword(oldPassword: string, newPassword: string) : Promise<Result<VaultStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_change_master_password", { oldPassword, newPassword }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultUpdateSettings(autoLockSecs: number, clipboardClearSecs: number) : Promise<Result<VaultStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_update_settings", { autoLockSecs, clipboardClearSecs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultListEntries() : Promise<Result<VaultEntrySummary[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_list_entries") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultGetGroupOrder() : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_get_group_order") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultReorderGroups(groupOrder: string[]) : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_reorder_groups", { groupOrder }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultReorderEntries(group: string, orderedIds: string[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_reorder_entries", { group, orderedIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultSaveEntry(input: VaultEntryInput) : Promise<Result<VaultEntrySummary, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_save_entry", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultDeleteEntry(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_delete_entry", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultToggleFavorite(id: string) : Promise<Result<VaultEntrySummary, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_toggle_favorite", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async vaultRevealSecret(id: string, customPassword: string | null) : Promise<Result<VaultSecretPayload, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_reveal_secret", { id, customPassword }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 在后端解密指定敏感字段并直写系统剪贴板（自动绕过剪贴板历史监控 + 可选定时清空）。
+ * `field` 支持: `"username"` | `"password"` | `"privateNote"` | `"extra:<index>"`。
+ */
+async vaultCopySecret(id: string, field: string, customPassword: string | null) : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_copy_secret", { id, field, customPassword }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 仅导出公开导航信息（不含任何账密与隐私备注）。
+ */
+async vaultExportBookmarks() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_export_bookmarks") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 全量加密备份导出（仅保留密文、盐与 Nonce，绝不导出明文密码）。
+ */
+async vaultExportEncrypted() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_export_encrypted") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 导入公开导航 JSON（向后兼容数组或带 entries 包装）。
+ */
+async vaultImportBookmarks(json: string) : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_import_bookmarks", { json }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3760,7 +3969,11 @@ reconnects?: number;
 /**
  * 所属分组
  */
-group?: string; createdAt: string }
+group?: string; 
+/**
+ * 组内排序序号（升序）
+ */
+sortOrder?: number; createdAt: string }
 /**
  * 创建/更新内网穿透的输入
  */
@@ -3998,7 +4211,11 @@ reconnects?: number;
 /**
  * 所属分组；旧数据无此字段时落入「默认分组」
  */
-group?: string; createdAt: string }
+group?: string; 
+/**
+ * 组内排序序号（升序）
+ */
+sortOrder?: number; createdAt: string }
 /**
  * 创建/更新 SSH 隧道的输入
  */
@@ -4097,6 +4314,46 @@ export type UpdateProjectInput = { id: string; name: string | null; tags: string
  * [`pairdrop_upload_path`] 的返回值。
  */
 export type UploadedFile = { token: string; name: string; size: number }
+export type VaultEntryInput = { id: string | null; 
+/**
+ * "bookmark" | "secret"
+ */
+kind: string; title: string; url: string | null; group: string | null; tags?: string[]; note: string | null; isFavorite?: boolean | null; 
+/**
+ * "none" | "global" | "custom"
+ */
+lockMode: string; 
+/**
+ * 当用户编辑了敏感区时传入；编辑既有条目且未改动敏感区时传 None 表示保留原密文
+ */
+secret: VaultSecretPayload | null; 
+/**
+ * lock_mode == "custom" 时的新独立密码（编辑且保留原密文时可为 None）
+ */
+customPassword: string | null; 
+/**
+ * 编辑已有 custom 独立密码条目且变更敏感内容/密码时，需要校验旧独立密码
+ */
+oldCustomPassword: string | null }
+/**
+ * 列表接口返回的公开摘要：绝不含任何敏感明文。
+ */
+export type VaultEntrySummary = { id: string; 
+/**
+ * "bookmark" | "secret"
+ */
+kind: string; title: string; url: string | null; group: string; tags: string[]; note: string | null; isFavorite: boolean; sortOrder: number; hasSecret: boolean; 
+/**
+ * "none" | "global" | "custom"
+ */
+lockMode: string; createdAt: string; updatedAt: string }
+export type VaultExtraField = { label: string; value: string }
+export type VaultSecretPayload = { username?: string; password?: string; privateNote?: string; extraFields?: VaultExtraField[] }
+export type VaultStatus = { hasMasterPassword: boolean; unlocked: boolean; autoLockSecs: number; clipboardClearSecs: number; 
+/**
+ * 已解锁时距自动上锁剩余秒数；0 表示仅手动锁定；None 表示未解锁
+ */
+unlockedRemainingSecs: number | null }
 /**
  * 解释状态：对用户意味着什么。
  */
