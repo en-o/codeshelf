@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Archive, ArchiveRestore, Check, CircleDot, Database, DownloadCloud, Eye, FilePlus2, GitBranch, GitCompareArrows, Minus, Play, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Check, ChevronDown, ChevronUp, CircleDot, Database, DownloadCloud, Eye, FilePlus2, GitBranch, GitCompareArrows, Minus, Play, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Tip } from "@/components/ui";
 import type { GitStatus, RemoteInfo } from "@/types";
 import type { StashEntry } from "@/services/git";
 import { formatRelativeTime, getRemoteType } from "./gitUtils";
@@ -127,14 +128,18 @@ export function GitSidebar({
         </div>
 
         <div className="git-branch-actions">
-          <button onClick={onOpenBranchModal} title="切换本地或远程分支">
-            <GitCompareArrows size={13} />
-            <span>切换分支</span>
-          </button>
-          <button onClick={onCreateBranch || onOpenBranchModal} title="基于当前分支新建分支">
-            <Plus size={13} />
-            <span>新建分支</span>
-          </button>
+          <Tip label="切换 / 管理分支" hint="切换本地或远程分支、合并或删除分支">
+            <button onClick={onOpenBranchModal}>
+              <GitCompareArrows size={13} />
+              <span>切换分支</span>
+            </button>
+          </Tip>
+          <Tip label="新建本地分支" hint="基于当前分支直接创建并切换">
+            <button onClick={onCreateBranch || onOpenBranchModal}>
+              <Plus size={13} />
+              <span>新建分支</span>
+            </button>
+          </Tip>
         </div>
       </div>
 
@@ -190,14 +195,15 @@ export function GitSidebar({
             </span>
             <div className="flex items-center gap-1.5">
               {changeCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowStashInput((v) => !v)}
-                  className="text-[11px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors"
-                  title="把当前未提交改动暂存起来，方便切分支"
-                >
-                  + 存入
-                </button>
+                <Tip label="存入暂存栈 (git stash)" hint="把当前未提交改动暂存起来，方便切分支后再恢复">
+                  <button
+                    type="button"
+                    onClick={() => setShowStashInput((v) => !v)}
+                    className="text-[11px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors"
+                  >
+                    + 存入
+                  </button>
+                </Tip>
               )}
               <span className="commits-count">{stashes.length}</span>
             </div>
@@ -247,30 +253,33 @@ export function GitSidebar({
                     </div>
                   </div>
                   <div className="flex items-center gap-0.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onStashApply(s.reference)}
-                      className="p-1 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30"
-                      title="应用（保留暂存记录）"
-                    >
-                      <Play size={11} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onStashPop(s.reference)}
-                      className="p-1 rounded text-gray-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/30"
-                      title="弹出并应用（应用后移除该记录）"
-                    >
-                      <ArchiveRestore size={11} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onStashDrop(s.reference, s.message)}
-                      className="p-1 rounded text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30"
-                      title="删除这条暂存记录"
-                    >
-                      <Trash2 size={11} />
-                    </button>
+                    <Tip label="应用暂存 (apply)" hint="恢复改动到工作区，同时保留这条暂存记录">
+                      <button
+                        type="button"
+                        onClick={() => onStashApply(s.reference)}
+                        className="p-1 rounded text-gray-500 dark:text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"
+                      >
+                        <Play size={12} />
+                      </button>
+                    </Tip>
+                    <Tip label="弹出并应用 (pop)" hint="恢复改动到工作区，并从暂存栈移除此记录">
+                      <button
+                        type="button"
+                        onClick={() => onStashPop(s.reference)}
+                        className="p-1 rounded text-gray-500 dark:text-gray-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 transition-colors"
+                      >
+                        <ArchiveRestore size={12} />
+                      </button>
+                    </Tip>
+                    <Tip label="删除暂存 (drop)" hint="永久删除此暂存记录，不可恢复">
+                      <button
+                        type="button"
+                        onClick={() => onStashDrop(s.reference, s.message)}
+                        className="p-1 rounded text-gray-500 dark:text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </Tip>
                   </div>
                 </div>
               ))}
@@ -309,20 +318,22 @@ export function GitSidebar({
                       </div>
                       {!isCurrent && (
                         <div className="flex items-center gap-1">
-                          <button
-                            onClick={() => onSelectRemote(remote.name)}
-                            className="p-1 text-gray-400 hover:text-blue-500 hover:bg-blue-50 rounded transition-colors"
-                            title="设为当前远程仓库"
-                          >
-                            <Check size={14} />
-                          </button>
-                          <button
-                            onClick={() => onRemoveRemote(remote.name)}
-                            className="p-1 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded transition-colors"
-                            title="删除此远程仓库"
-                          >
-                            <Trash2 size={14} />
-                          </button>
+                          <Tip label="设为当前远程仓库" hint="拉取与推送将默认使用此远程">
+                            <button
+                              onClick={() => onSelectRemote(remote.name)}
+                              className="p-1 text-gray-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                            >
+                              <Check size={14} />
+                            </button>
+                          </Tip>
+                          <Tip label="删除此远程仓库" hint="仅删除远程配置，不影响本地代码">
+                            <button
+                              onClick={() => onRemoveRemote(remote.name)}
+                              className="p-1 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-colors"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </Tip>
                         </div>
                       )}
                     </div>
@@ -343,18 +354,24 @@ export function GitSidebar({
 
         {remotes.length > 0 && (
           <div className="git-remote-actions">
-            <button onClick={onOpenSyncModal} className="sync-btn" title="把当前仓库同步到另一个远程地址">
-              <Database size={14} />
-              <span>同步到其他远程</span>
-            </button>
-            <button onClick={onFetchRemote} className="git-remote-action-btn" title="git fetch 获取远程更新">
-              <DownloadCloud size={14} />
-              <span>fetch</span>
-            </button>
-            <button onClick={onAddRemote} className="git-remote-action-btn" title="添加一个新的远程仓库地址">
-              <Plus size={14} />
-              <span>添加远程</span>
-            </button>
+            <Tip label="同步到其他远程" hint="把当前仓库的分支推送同步到另一个远程镜像">
+              <button onClick={onOpenSyncModal} className="sync-btn">
+                <Database size={14} />
+                <span>同步到其他远程</span>
+              </button>
+            </Tip>
+            <Tip label="获取远程更新 (git fetch)" hint="只更新远程分支记录，不改动当前工作区">
+              <button onClick={onFetchRemote} className="git-remote-action-btn">
+                <DownloadCloud size={14} />
+                <span>fetch</span>
+              </button>
+            </Tip>
+            <Tip label="添加远程仓库" hint="为当前项目关联新的 Git 远程地址">
+              <button onClick={onAddRemote} className="git-remote-action-btn">
+                <Plus size={14} />
+                <span>添加远程</span>
+              </button>
+            </Tip>
           </div>
         )}
       </div>
@@ -373,11 +390,13 @@ function ConflictGroup({ files, onPreview }: { files: string[]; onPreview: (file
       </div>
       <div className="git-change-list">
         {files.slice(0, 8).map((file) => (
-          <button key={`conflict-${file}`} className="git-change-row git-conflict-row" title="查看冲突对比" onClick={() => onPreview(file)}>
-            <RotateCcw size={12} />
-            <span>{file}</span>
-            <strong>对比</strong>
-          </button>
+          <Tip key={`conflict-${file}`} label="查看冲突对比并解决" hint={`文件：${file}`}>
+            <button className="git-change-row git-conflict-row" onClick={() => onPreview(file)}>
+              <RotateCcw size={12} />
+              <span>{file}</span>
+              <strong>对比</strong>
+            </button>
+          </Tip>
         ))}
         {files.length > 8 && <div className="git-change-more">还有 {files.length - 8} 个冲突文件</div>}
       </div>
@@ -395,48 +414,88 @@ interface ChangeGroupProps {
 }
 
 function ChangeGroup({ title, files, tone, onPrimary, onDiscard, onPreview }: ChangeGroupProps) {
+  const [showAll, setShowAll] = useState(false);
   if (files.length === 0) return null;
-  const primaryLabel = tone === "staged" ? "restore --staged" : "add";
-  const PrimaryIcon = tone === "staged" ? Minus : Plus;
+
+  const isStaged = tone === "staged";
+  const PrimaryIcon = isStaged ? Minus : Plus;
+  const primaryTipLabel = isStaged ? "取消暂存" : "暂存此文件";
+  const primaryTipHint = isStaged
+    ? "从暂存区移回工作区，改动不会丢失"
+    : "加入暂存区，准备进入下一次提交";
+  const primaryAllLabel = isStaged ? "全部取消暂存" : "全部暂存";
+  const discardTipHint =
+    tone === "untracked"
+      ? "删除未跟踪文件或目录（不可恢复）"
+      : "还原为上次提交的版本（不可恢复）";
+
+  const visibleFiles = showAll ? files : files.slice(0, 8);
 
   return (
     <div className="git-change-group">
       <div className="git-change-group-title">
         <span>{title}</span>
         <div className="git-change-group-actions">
-          <button onClick={() => onPrimary(files)} title={`git ${primaryLabel} 全部`}>
-            <PrimaryIcon size={11} />
-          </button>
-          <button onClick={() => onDiscard(files)} title="git restore 丢弃全部">
-            <RotateCcw size={11} />
-          </button>
+          <Tip label={primaryAllLabel} hint={primaryTipHint}>
+            <button onClick={() => onPrimary(files)}>
+              <PrimaryIcon size={11} />
+            </button>
+          </Tip>
+          <Tip label="丢弃本组全部改动" hint={discardTipHint}>
+            <button onClick={() => onDiscard(files)}>
+              <RotateCcw size={11} />
+            </button>
+          </Tip>
           <span>{files.length}</span>
         </div>
       </div>
-      <div className="git-change-list">
-        {files.slice(0, 8).map((file) => (
-          <div key={`${tone}-${file}`} className="git-change-row" title={`点击查看 ${file} 的 Diff`}>
-            {tone === "untracked" ? <FilePlus2 size={12} /> : <CircleDot size={12} />}
+      <div className={`git-change-list ${showAll ? "!max-h-60" : ""}`}>
+        {visibleFiles.map((file) => (
+          <div key={`${tone}-${file}`} className="git-change-row">
+            {tone === "untracked" ? <FilePlus2 size={12} className="shrink-0 text-emerald-500" /> : <CircleDot size={12} className={`shrink-0 ${isStaged ? "text-blue-500" : "text-amber-500"}`} />}
             <span
               className="cursor-pointer hover:text-blue-600 dark:hover:text-blue-400"
+              title={file}
               onClick={() => onPreview(file)}
             >
               {file}
             </span>
             <div className="git-change-row-actions">
-              <button onClick={() => onPreview(file)} title="查看文件 Diff">
-                <Eye size={11} />
-              </button>
-              <button onClick={() => onPrimary([file])} title={`git ${primaryLabel}`}>
-                <PrimaryIcon size={11} />
-              </button>
-              <button onClick={() => onDiscard([file])} title="git restore 丢弃变更">
-                <RotateCcw size={11} />
-              </button>
+              <Tip label="查看文件 Diff" hint="预览该文件的具体改动内容">
+                <button onClick={() => onPreview(file)}>
+                  <Eye size={11} />
+                </button>
+              </Tip>
+              <Tip label={primaryTipLabel} hint={primaryTipHint}>
+                <button onClick={() => onPrimary([file])}>
+                  <PrimaryIcon size={11} />
+                </button>
+              </Tip>
+              <Tip label="丢弃本地改动" hint={discardTipHint}>
+                <button onClick={() => onDiscard([file])}>
+                  <RotateCcw size={11} />
+                </button>
+              </Tip>
             </div>
           </div>
         ))}
-        {files.length > 8 && <div className="git-change-more">还有 {files.length - 8} 个文件</div>}
+        {files.length > 8 && (
+          <button
+            type="button"
+            onClick={() => setShowAll((v) => !v)}
+            className="git-change-more w-full text-left flex items-center justify-center gap-1 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer transition-colors"
+          >
+            {showAll ? (
+              <>
+                <ChevronUp size={11} /> 收起列表
+              </>
+            ) : (
+              <>
+                <ChevronDown size={11} /> 展开剩余 {files.length - 8} 个文件
+              </>
+            )}
+          </button>
+        )}
       </div>
     </div>
   );

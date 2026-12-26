@@ -17,3 +17,4 @@ export { ContextMenu } from "./ContextMenu";
 export type { ContextMenuItem } from "./ContextMenu";
 export { AppContextMenu } from "./AppContextMenu";
 export { CommandPalette } from "./CommandPalette";
+export { Tip } from "./Tip";

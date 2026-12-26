@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { X, GitCommit, CloudUpload, FileText, Plus, Minus, Circle, CheckSquare, Square, Loader2, Eye } from "lucide-react";
-import { showToast } from "@/components/ui";
+import { showToast, Tip } from "@/components/ui";
+import { IS_MAC } from "@/utils/platform";
 import type { GitStatus, RemoteInfo } from "@/types";
 import { getGitStatus, getRemotes, gitAdd, gitUnstage, gitCommit, gitPush } from "@/services/git";
 import { GitDiffModal, type DiffTarget } from "./git/GitDiffModal";
@@ -55,6 +56,15 @@ export function GitCommitModal({ projectPath, currentRemote, currentBranch, onCl
   useEffect(() => {
     loadGitInfo();
   }, [projectPath]);
+
+  useEffect(() => {
+    if (diffTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [diffTarget, onClose]);
 
   async function loadGitInfo() {
     try {
@@ -341,24 +351,25 @@ export function GitCommitModal({ projectPath, currentRemote, currentBranch, onCl
                         ) : (
                           <Minus size={14} className="text-orange-500" />
                         )}
-                        <span className="text-sm text-gray-700 font-mono truncate flex-1">{file.path}</span>
+                        <span className="text-sm text-gray-700 dark:text-gray-200 font-mono truncate flex-1">{file.path}</span>
                         <span className={`text-xs px-2 py-0.5 rounded ${label.color}`}>{label.text}</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDiffTarget({
-                              kind: "worktree",
-                              file: file.path,
-                              mode: file.untracked ? "untracked" : file.unstaged ? "unstaged" : "staged",
-                              allowModeSwitch: file.staged && file.unstaged,
-                            });
-                          }}
-                          className="p-1 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"
-                          title="查看该文件 Diff"
-                        >
-                          <Eye size={14} />
-                        </button>
+                        <Tip label="查看文件 Diff" hint="提交前预览该文件的具体改动内容">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDiffTarget({
+                                kind: "worktree",
+                                file: file.path,
+                                mode: file.untracked ? "untracked" : file.unstaged ? "unstaged" : "staged",
+                                allowModeSwitch: file.staged && file.unstaged,
+                              });
+                            }}
+                            className="p-1 rounded text-gray-500 dark:text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"
+                          >
+                            <Eye size={14} />
+                          </button>
+                        </Tip>
                       </div>
                     );
                   })}
@@ -371,15 +382,26 @@ export function GitCommitModal({ projectPath, currentRemote, currentBranch, onCl
 
               {/* Commit Message */}
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-md">
-                  <FileText size={14} className="inline mr-1" />
-                  提交信息
-                </label>
+                <div className="flex items-center justify-between mb-md">
+                  <label className="block text-sm font-semibold text-gray-700 dark:text-gray-200">
+                    <FileText size={14} className="inline mr-1" />
+                    提交信息
+                  </label>
+                  <span className="text-[11px] text-gray-400">
+                    {IS_MAC ? "⌘ + Enter" : "Ctrl + Enter"} 快速提交
+                  </span>
+                </div>
                 <textarea
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((IS_MAC ? e.metaKey : e.ctrlKey) && e.key === "Enter") {
+                      e.preventDefault();
+                      if (!committing && !pushing) void handleCommit();
+                    }
+                  }}
                   placeholder="描述这次提交的更改内容..."
-                  className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none"
+                  className="w-full px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none"
                   rows={3}
                 />
               </div>

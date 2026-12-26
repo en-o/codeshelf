@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, Copy, FileCode2, Loader2, X } from "lucide-react";
-import { showToast } from "@/components/ui";
+import { showToast, Tip } from "@/components/ui";
 import { errMsg } from "@/utils/errMsg";
 import {
   getCommitFileDiff,
@@ -145,19 +145,23 @@ export function GitDiffModal({ projectPath, target, onClose }: GitDiffModalProps
             )}
 
             {data?.diff && !data.isBinary && (
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:border-blue-400 hover:text-blue-600 transition-colors"
-              >
-                {copied ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
-                {copied ? "已复制" : "复制"}
-              </button>
+              <Tip label="复制当前 Diff 文本" side="bottom">
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:border-blue-400 hover:text-blue-600 transition-colors"
+                >
+                  {copied ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                  {copied ? "已复制" : "复制"}
+                </button>
+              </Tip>
             )}
 
-            <button type="button" onClick={onClose} className="modal-close-btn">
-              <X size={16} />
-            </button>
+            <Tip label="关闭预览 (Esc)" side="bottom">
+              <button type="button" onClick={onClose} className="modal-close-btn">
+                <X size={16} />
+              </button>
+            </Tip>
           </div>
         </div>
 

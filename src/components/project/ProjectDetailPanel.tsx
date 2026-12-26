@@ -13,10 +13,10 @@ import { EditorContextMenu } from "./EditorContextMenu";
 import { TerminalContextMenu } from "./TerminalContextMenu";
 import { ProjectQuickActions } from "./ProjectQuickActions";
 import { useProjectGitActions } from "./useProjectGitActions";
-import { CommitHistoryPanel } from "./git/CommitHistoryPanel";
+import { CommitHistoryPanel, type CommitSearchType } from "./git/CommitHistoryPanel";
 import { GitSidebar } from "./git/GitSidebar";
 import { GitDiffModal, type DiffTarget } from "./git/GitDiffModal";
-import { showToast } from "@/components/ui";
+import { showToast, Tip } from "@/components/ui";
 import type { Project, GitStatus, CommitInfo, RemoteInfo } from "@/types";
 import {
   getGitStatus,
@@ -115,6 +115,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
   const [historyLimit, setHistoryLimit] = useState(20);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchType, setSearchType] = useState<CommitSearchType>("message");
   const [commitView, setCommitView] = useState<"history" | "ahead" | "behind">("history");
 
   const {
@@ -243,7 +244,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
     const timer = window.setTimeout(async () => {
       try {
         setLoading(true);
-        const result = await searchCommits(project.path, query, "message", 50);
+        const result = await searchCommits(project.path, query, searchType, 50);
         if (isStale(token)) return;
         setCommits(result);
       } catch (error) {
@@ -255,7 +256,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
     }, 250);
 
     return () => window.clearTimeout(timer);
-  }, [project.path, searchQuery, commitView]);
+  }, [project.path, searchQuery, searchType, commitView]);
 
   async function loadCommitHistory() {
     if (!gitStatus?.branch) return;
@@ -512,48 +513,86 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
 
         {/* 操作按钮组 */}
         <div className="flex items-center gap-sm">
-          {/* 提交按钮 - 只在有未提交修改时高亮 */}
-          <button
-            onClick={() => setShowCommitModal(true)}
-            className={`action-btn ${gitStatus && !gitStatus.isClean ? 'action-btn-warning' : 'action-btn-secondary'}`}
-          >
-            <GitCommit size={14} />
-            <span>提交</span>
-          </button>
-          <button
-            onClick={handlePull}
-            disabled={pulling || pushing}
-            className={`action-btn action-btn-secondary ${pulling ? 'opacity-70' : ''}`}
-          >
-            {pulling ? (
-              <Loader2 size={14} className="text-gray-600 animate-spin" />
-            ) : (
-              <RefreshCw size={14} className="text-gray-600" />
-            )}
-            <span>{pulling ? '拉取中...' : '拉取'}</span>
-          </button>
-          <button
-            onClick={handlePush}
-            disabled={pulling || pushing}
-            className={`action-btn action-btn-primary ${pushing ? 'opacity-70' : ''}`}
-          >
-            {pushing ? (
-              <Loader2 size={14} className="animate-spin" />
-            ) : (
-              <CloudUpload size={14} />
-            )}
-            <span>{pushing ? '推送中...' : '推送'}</span>
-          </button>
+          {/* 提交按钮 - 只在有未提交修改时高亮并展示变更数 */}
+          {(() => {
+            const pendingChanges =
+              (gitStatus?.staged.length || 0) +
+              (gitStatus?.unstaged.length || 0) +
+              (gitStatus?.untracked.length || 0) +
+              (gitStatus?.conflicted.length || 0);
+            const targetLabel = currentRemote && gitStatus?.branch
+              ? `${currentRemote}/${gitStatus.branch}`
+              : "未配置远程仓库";
+            return (
+              <>
+                <Tip
+                  label="提交代码 (git commit)"
+                  hint={
+                    pendingChanges > 0
+                      ? `当前有 ${pendingChanges} 个未提交变更，点击可预览 Diff 并勾选文件提交`
+                      : "工作区暂无变更，点击可查看状态或直接推送"
+                  }
+                  side="bottom"
+                >
+                  <button
+                    onClick={() => setShowCommitModal(true)}
+                    className={`action-btn ${gitStatus && !gitStatus.isClean ? "action-btn-warning" : "action-btn-secondary"}`}
+                  >
+                    <GitCommit size={14} />
+                    <span>提交{pendingChanges > 0 ? ` (${pendingChanges})` : ""}</span>
+                  </button>
+                </Tip>
+                <Tip
+                  label="拉取代码 (git pull)"
+                  hint={`拉取目标：${targetLabel}`}
+                  side="bottom"
+                >
+                  <button
+                    onClick={handlePull}
+                    disabled={pulling || pushing || !currentRemote}
+                    className={`action-btn action-btn-secondary ${pulling ? "opacity-70" : ""}`}
+                  >
+                    {pulling ? (
+                      <Loader2 size={14} className="text-gray-600 animate-spin" />
+                    ) : (
+                      <RefreshCw size={14} className="text-gray-600" />
+                    )}
+                    <span>
+                      {pulling ? "拉取中..." : `拉取${(gitStatus?.behind || 0) > 0 ? ` (${gitStatus?.behind})` : ""}`}
+                    </span>
+                  </button>
+                </Tip>
+                <Tip
+                  label="推送代码 (git push)"
+                  hint={`推送目标：${targetLabel}（新分支首次推送自动绑定 upstream）`}
+                  side="bottom"
+                >
+                  <button
+                    onClick={handlePush}
+                    disabled={pulling || pushing || !currentRemote}
+                    className={`action-btn action-btn-primary ${pushing ? "opacity-70" : ""}`}
+                  >
+                    {pushing ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <CloudUpload size={14} />
+                    )}
+                    <span>
+                      {pushing ? "推送中..." : `推送${(gitStatus?.ahead || 0) > 0 ? ` (${gitStatus?.ahead})` : ""}`}
+                    </span>
+                  </button>
+                </Tip>
+              </>
+            );
+          })()}
           <div className="divider-vertical"></div>
           {/* 关闭详情面板 - 文字 + 左箭头，明显区别于右侧 macOS 窗口控制按钮 */}
-          <button
-            onClick={onClose}
-            className="back-to-shelf-btn"
-            title="返回项目书架（仅关闭详情面板，不关闭窗口）"
-          >
-            <ArrowLeft size={14} />
-            <span>返回书架</span>
-          </button>
+          <Tip label="返回项目书架" hint="仅关闭详情面板，不关闭应用窗口" side="bottom">
+            <button onClick={onClose} className="back-to-shelf-btn">
+              <ArrowLeft size={14} />
+              <span>返回书架</span>
+            </button>
+          </Tip>
           {/* 窗口控制按钮 - 与主面板保持一致 */}
           <MacWindowControls />
         </div>
@@ -630,13 +669,19 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
               expandedCommit={expandedCommit}
               copiedHash={copiedHash}
               searchQuery={searchQuery}
+              searchType={searchType}
               historyLimit={historyLimit}
               activeView={commitView}
               onRefresh={loadProjectDetails}
               onShowHistory={showRecentCommits}
               onShowAhead={() => loadDivergenceCommits("ahead")}
               onShowBehind={() => loadDivergenceCommits("behind")}
+              onOpenCommit={() => setShowCommitModal(true)}
+              onOpenRemote={() =>
+                remotes.length > 0 ? setShowSyncModal(true) : setShowAddRemoteModal(true)
+              }
               onSearchChange={setSearchQuery}
+              onSearchTypeChange={setSearchType}
               onLoadMore={() => setHistoryLimit((limit) => limit + 20)}
               onToggleCommit={(hash) => setExpandedCommit(expandedCommit === hash ? null : hash)}
               onCopyHash={copyHash}

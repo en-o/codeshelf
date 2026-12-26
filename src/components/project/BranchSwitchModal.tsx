@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { X, GitBranch, GitMerge, Plus, Check, RefreshCw, AlertCircle, Trash2 } from "lucide-react";
-import { showToast } from "@/components/ui";
+import { showToast, Tip } from "@/components/ui";
 import { confirmDialog } from "@/components/common/useConfirm";
 import { errMsg } from "@/utils/errMsg";
 import type { BranchInfo } from "@/types";
@@ -230,30 +230,46 @@ export function BranchSwitchModal({
 
           {/* Actions Bar */}
           <div className="flex items-center gap-2 mb-4">
-            <div className="flex-1">
+            <div className="relative flex-1">
               <input
                 type="text"
                 placeholder="搜索分支..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                className="w-full px-3 py-2 pr-8 text-sm border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                  title="清空搜索"
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
-            <button
-              onClick={handleFetch}
-              disabled={loading}
-              className="p-2 text-gray-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-              title="获取远程分支"
-            >
-              <RefreshCw size={18} className={loading ? "animate-spin" : ""} />
-            </button>
-            <button
-              onClick={() => setShowCreateForm(!showCreateForm)}
-              className="p-2 text-gray-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
-              title="创建新分支"
-            >
-              <Plus size={18} />
-            </button>
+            <Tip label="拉取远程分支列表 (git fetch)" hint="同步最新远程分支，不改动当前工作区">
+              <button
+                onClick={handleFetch}
+                disabled={loading}
+                className="p-2 text-gray-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-colors"
+              >
+                <RefreshCw size={18} className={loading ? "animate-spin" : ""} />
+              </button>
+            </Tip>
+            <Tip label="新建本地分支" hint={`基于当前分支 (${currentBranch}) 创建并切换`}>
+              <button
+                onClick={() => setShowCreateForm(!showCreateForm)}
+                className={`p-2 rounded-lg transition-colors ${
+                  showCreateForm
+                    ? "text-green-600 bg-green-50 dark:bg-green-900/30"
+                    : "text-gray-500 hover:text-green-600 hover:bg-green-50 dark:hover:bg-green-900/30"
+                }`}
+              >
+                <Plus size={18} />
+              </button>
+            </Tip>
           </div>
 
           {/* Create Branch Form */}
@@ -329,27 +345,39 @@ export function BranchSwitchModal({
                             </span>
                           )}
                           {isCur ? (
-                            <Check size={16} className="text-blue-500 shrink-0" />
+                            <Tip label="当前所在分支">
+                              <span className="inline-flex">
+                                <Check size={16} className="text-blue-500 shrink-0" />
+                              </span>
+                            </Tip>
                           ) : (
                             <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                disabled={switching}
-                                onClick={(e) => handleMergeBranch(branch.name, e)}
-                                className="p-1 rounded text-gray-400 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/30 transition-colors"
-                                title={`将 ${branch.name} 合并到 ${currentBranch}`}
+                              <Tip
+                                label={`合并「${branch.name}」到当前分支`}
+                                hint={`执行 git merge ${branch.name} → ${currentBranch}`}
                               >
-                                <GitMerge size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={switching}
-                                onClick={(e) => handleDeleteBranch(branch.name, e)}
-                                className="p-1 rounded text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors"
-                                title={`删除本地分支 ${branch.name}`}
+                                <button
+                                  type="button"
+                                  disabled={switching}
+                                  onClick={(e) => handleMergeBranch(branch.name, e)}
+                                  className="p-1 rounded text-gray-500 dark:text-gray-400 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/30 transition-colors"
+                                >
+                                  <GitMerge size={14} />
+                                </button>
+                              </Tip>
+                              <Tip
+                                label={`删除本地分支「${branch.name}」`}
+                                hint="优先安全删除 (-d)；未合并时会二次确认是否强制删除"
                               >
-                                <Trash2 size={14} />
-                              </button>
+                                <button
+                                  type="button"
+                                  disabled={switching}
+                                  onClick={(e) => handleDeleteBranch(branch.name, e)}
+                                  className="p-1 rounded text-gray-500 dark:text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </Tip>
                             </div>
                           )}
                         </div>
@@ -377,15 +405,19 @@ export function BranchSwitchModal({
                           <span className="flex-1 font-medium text-sm truncate">
                             {branch.name}
                           </span>
-                          <button
-                            type="button"
-                            disabled={switching}
-                            onClick={(e) => handleMergeBranch(branch.name, e)}
-                            className="p-1 rounded text-gray-400 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/30 transition-colors shrink-0"
-                            title={`将远程分支 ${branch.name} 合并到 ${currentBranch}`}
+                          <Tip
+                            label={`合并远程分支「${branch.name}」到当前分支`}
+                            hint={`执行 git merge ${branch.name} → ${currentBranch}`}
                           >
-                            <GitMerge size={14} />
-                          </button>
+                            <button
+                              type="button"
+                              disabled={switching}
+                              onClick={(e) => handleMergeBranch(branch.name, e)}
+                              className="p-1 rounded text-gray-500 dark:text-gray-400 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/30 transition-colors shrink-0"
+                            >
+                              <GitMerge size={14} />
+                            </button>
+                          </Tip>
                         </div>
                       );
                     })}

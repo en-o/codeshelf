@@ -6,6 +6,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  Eye,
   FileText,
   Files,
   Mail,
@@ -13,6 +14,7 @@ import {
   RotateCcw,
   User,
 } from "lucide-react";
+import { Tip } from "@/components/ui";
 import type { CommitFileChange, CommitInfo, RemoteInfo } from "@/types";
 import { getCommitFiles } from "@/services/git";
 import { openUrl } from "@/services/db";
@@ -170,7 +172,7 @@ export function CommitCard({
                     {files.slice(0, 12).map((file) => (
                       <div
                         key={file.filename}
-                        className={`commit-file-row ${onPreviewCommitFileDiff ? "cursor-pointer hover:bg-blue-50/70 dark:hover:bg-blue-900/20 rounded px-1 -mx-1 transition-colors" : ""}`}
+                        className={`commit-file-row group ${onPreviewCommitFileDiff ? "cursor-pointer hover:bg-blue-50/70 dark:hover:bg-blue-900/20 rounded px-1 -mx-1 transition-colors" : ""}`}
                         onClick={(e) => {
                           if (!onPreviewCommitFileDiff) return;
                           e.stopPropagation();
@@ -179,6 +181,9 @@ export function CommitCard({
                         title={onPreviewCommitFileDiff ? `点击查看 ${file.filename} 的 Diff` : file.filename}
                       >
                         <span className="commit-file-name">{file.filename}</span>
+                        {onPreviewCommitFileDiff && (
+                          <Eye size={11} className="text-blue-500 opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
+                        )}
                         <span className="commit-stat-add">+{file.insertions}</span>
                         <span className="commit-stat-del">-{file.deletions}</span>
                       </div>
@@ -189,58 +194,68 @@ export function CommitCard({
               </div>
 
               <div className="commit-actions">
-                <button
-                  className={`commit-action-btn ${copiedHash === commit.hash ? "commit-action-btn-success" : ""}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCopyHash(commit.hash);
-                  }}
-                >
-                  {copiedHash === commit.hash ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedHash === commit.hash ? "已复制" : "复制哈希"}
-                </button>
+                <Tip label="复制完整提交哈希">
+                  <button
+                    className={`commit-action-btn ${copiedHash === commit.hash ? "commit-action-btn-success" : ""}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onCopyHash(commit.hash);
+                    }}
+                  >
+                    {copiedHash === commit.hash ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedHash === commit.hash ? "已复制" : "复制哈希"}
+                  </button>
+                </Tip>
                 {remoteUrl && (
+                  <Tip label="在浏览器中打开远程提交页面">
+                    <button
+                      className="commit-action-btn"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openUrl(remoteUrl);
+                      }}
+                    >
+                      <ExternalLink size={12} />
+                      在远程查看
+                    </button>
+                  </Tip>
+                )}
+                <Tip label="复制提交说明文案">
                   <button
                     className="commit-action-btn"
                     onClick={(event) => {
                       event.stopPropagation();
-                      openUrl(remoteUrl);
+                      onCopyMessage(commit.message);
                     }}
                   >
-                    <ExternalLink size={12} />
-                    在远程查看
+                    <Copy size={12} />
+                    复制提交说明
                   </button>
-                )}
-                <button
-                  className="commit-action-btn"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCopyMessage(commit.message);
-                  }}
-                >
-                  <Copy size={12} />
-                  复制提交说明
-                </button>
-                <button
-                  className="commit-action-btn"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onRevertCommit(commit);
-                  }}
-                >
-                  <RotateCcw size={12} />
-                  revert
-                </button>
-                <button
-                  className="commit-action-btn"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCherryPickCommit(commit);
-                  }}
-                >
-                  <GitPullRequestArrow size={12} />
-                  cherry-pick
-                </button>
+                </Tip>
+                <Tip label="撤销此提交 (git revert)" hint="生成一条反向提交撤销这次改动，不会改写历史">
+                  <button
+                    className="commit-action-btn"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onRevertCommit(commit);
+                    }}
+                  >
+                    <RotateCcw size={12} />
+                    撤销 (revert)
+                  </button>
+                </Tip>
+                <Tip label="摘取到当前分支 (cherry-pick)" hint="把这次提交的改动复制到当前分支并生成新提交">
+                  <button
+                    className="commit-action-btn"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onCherryPickCommit(commit);
+                    }}
+                  >
+                    <GitPullRequestArrow size={12} />
+                    摘取 (cherry-pick)
+                  </button>
+                </Tip>
               </div>
             </div>
           )}

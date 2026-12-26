@@ -181,8 +181,9 @@ button.git-summary-item:hover {
 }
 
 .git-change-row-actions {
-  opacity: 0;
+  opacity: 0.48;
   flex-shrink: 0;
+  transition: opacity 0.15s;
 }
 
 .git-change-row:hover .git-change-row-actions {

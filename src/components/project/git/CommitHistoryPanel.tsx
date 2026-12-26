@@ -1,9 +1,12 @@
 import { ChangeEvent, useMemo } from "react";
-import { History, RefreshCw, Search } from "lucide-react";
+import { History, RefreshCw, Search, X } from "lucide-react";
+import { Tip } from "@/components/ui";
 import type { CommitInfo, RemoteInfo } from "@/types";
 import { CommitCard } from "./CommitCard";
 import { GitStatusSummary } from "./GitStatusSummary";
 import type { GitStatus } from "@/types";
+
+export type CommitSearchType = "message" | "author" | "hash";
 
 interface CommitHistoryPanelProps {
   projectPath: string;
@@ -15,13 +18,17 @@ interface CommitHistoryPanelProps {
   expandedCommit: string | null;
   copiedHash: string | null;
   searchQuery: string;
+  searchType: CommitSearchType;
   historyLimit: number;
   activeView: "history" | "ahead" | "behind";
   onRefresh: () => void;
   onShowHistory: () => void;
   onShowAhead: () => void;
   onShowBehind: () => void;
+  onOpenCommit?: () => void;
+  onOpenRemote?: () => void;
   onSearchChange: (query: string) => void;
+  onSearchTypeChange: (type: CommitSearchType) => void;
   onLoadMore: () => void;
   onToggleCommit: (hash: string) => void;
   onCopyHash: (hash: string) => void;
@@ -41,13 +48,17 @@ export function CommitHistoryPanel({
   expandedCommit,
   copiedHash,
   searchQuery,
+  searchType,
   historyLimit,
   activeView,
   onRefresh,
   onShowHistory,
   onShowAhead,
   onShowBehind,
+  onOpenCommit,
+  onOpenRemote,
   onSearchChange,
+  onSearchTypeChange,
   onLoadMore,
   onToggleCommit,
   onCopyHash,
@@ -75,17 +86,60 @@ export function CommitHistoryPanel({
         </div>
 
         <div className="git-toolbar-actions">
+          <div className="inline-flex items-center rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-0.5 text-[11px]">
+            {(
+              [
+                { id: "message", label: "说明" },
+                { id: "author", label: "作者" },
+                { id: "hash", label: "哈希" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onSearchTypeChange(opt.id)}
+                className={`px-2 py-0.5 rounded-md transition-colors ${
+                  searchType === opt.id
+                    ? "bg-blue-500 text-white font-medium"
+                    : "text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
           <label className="git-search-box">
             <Search size={14} />
             <input
               value={searchQuery}
               onChange={(event: ChangeEvent<HTMLInputElement>) => onSearchChange(event.target.value)}
-              placeholder="搜索提交信息"
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && searchQuery) onSearchChange("");
+              }}
+              placeholder={
+                searchType === "author"
+                  ? "按作者名搜索…"
+                  : searchType === "hash"
+                    ? "输入完整或短哈希…"
+                    : "搜索提交说明…"
+              }
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => onSearchChange("")}
+                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                title="清空搜索"
+              >
+                <X size={13} />
+              </button>
+            )}
           </label>
-          <button onClick={onRefresh} className="icon-btn" title="刷新">
-            <RefreshCw size={14} />
-          </button>
+          <Tip label="刷新仓库状态与提交历史">
+            <button onClick={onRefresh} className="icon-btn" disabled={loading}>
+              <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+            </button>
+          </Tip>
         </div>
       </div>
 
@@ -97,6 +151,8 @@ export function CommitHistoryPanel({
           onShowHistory={onShowHistory}
           onShowAhead={onShowAhead}
           onShowBehind={onShowBehind}
+          onOpenCommit={onOpenCommit}
+          onOpenRemote={onOpenRemote}
         />
 
         {loading ? (
