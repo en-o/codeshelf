@@ -8,6 +8,7 @@ import { showToast } from "@/components/ui";
 import { confirmDialog } from "@/components/common/useConfirm";
 import { errMsg } from "@/utils/errMsg";
 import { useProjectsStore } from "@/stores/projectsStore";
+import { invalidateProjectGitCache } from "@/services/git/gitStatusCache";
 import {
   gitPull,
   gitPush,
@@ -50,6 +51,7 @@ export function useProjectGitActions({
   const [fetching, setFetching] = useState(false);
 
   async function refreshAndMark() {
+    invalidateProjectGitCache(projectPath);
     await refresh();
     markProjectDirty(projectPath);
   }

@@ -1,7 +1,7 @@
 import { memo, useState, useEffect } from "react";
 import { Plus, Copy, FolderOpen, Terminal, Trash2 } from "lucide-react";
 import type { Project, GitStatus } from "@/types";
-import { getCachedProjectGitSummary } from "@/services/git/gitStatusCache";
+import { getCachedProjectGitSummary, subscribeGitCacheInvalidation } from "@/services/git/gitStatusCache";
 import { openInTerminal, openInExplorer, openInEditor, toggleFavorite, removeProject, deleteProjectDirectory, updateProject } from "@/services/db";
 import { DeleteConfirmDialog } from "./DeleteConfirmDialog";
 import { LabelSelector } from "./LabelSelector";
@@ -17,9 +17,10 @@ interface ProjectCardProps {
   onUpdate?: (project: Project) => void;
   onShowDetail?: (project: Project) => void;
   onDelete?: (projectId: string) => void;
+  onLabelClick?: (label: string) => void;
 }
 
-export const ProjectCard = memo(function ProjectCard({ project, onUpdate, onShowDetail, onDelete }: Omit<ProjectCardProps, "viewMode">) {
+export const ProjectCard = memo(function ProjectCard({ project, onUpdate, onShowDetail, onDelete, onLabelClick }: Omit<ProjectCardProps, "viewMode">) {
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   /**
    * Git 状态必须是四态，不能只有「有修改 / 无修改」。
@@ -41,10 +42,21 @@ export const ProjectCard = memo(function ProjectCard({ project, onUpdate, onShow
 
   const storeProject = project;
 
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // 当详情页完成提交/推送/拉取或书架点击刷新时，自动重拉当前卡片的 Git 状态
+  useEffect(() => {
+    return subscribeGitCacheInvalidation((changedPath) => {
+      if (!changedPath || changedPath === project.path) {
+        setRefreshTick((t) => t + 1);
+      }
+    });
+  }, [project.path]);
+
   useEffect(() => {
     let cancelled = false;
     setGitState("loading");
-    getCachedProjectGitSummary(project.path)
+    getCachedProjectGitSummary(project.path, { force: refreshTick > 0 })
       .then(({ status, remotes }) => {
         if (cancelled) return;
         setGitStatus(status);
@@ -73,7 +85,7 @@ export const ProjectCard = memo(function ProjectCard({ project, onUpdate, onShow
     return () => {
       cancelled = true;
     };
-  }, [project.path]);
+  }, [project.path, refreshTick]);
 
   async function handleToggleFavorite(e: React.MouseEvent) {
     e.stopPropagation();
@@ -186,7 +198,6 @@ export const ProjectCard = memo(function ProjectCard({ project, onUpdate, onShow
 
   const currentEditor = getEditorConfigForProject(storeProject, editors);
   const editorIconText = currentEditor ? getEditorIcon(currentEditor.name) : "Ed";
-  const editorTitle = currentEditor ? `用 ${currentEditor.name} 打开（右键选择）` : "打开编辑器（右键选择编辑器）";
 
   return (
     <>
@@ -196,13 +207,11 @@ export const ProjectCard = memo(function ProjectCard({ project, onUpdate, onShow
       >
         <div className="re-card-header">
           <h4>{project.name}</h4>
-          <span
-            className="re-star"
-            title={project.isFavorite ? "取消收藏" : "收藏"}
-            onClick={handleToggleFavorite}
-          >
-            {project.isFavorite ? "★" : "☆"}
-          </span>
+          <Tip label={project.isFavorite ? "取消收藏" : "标星收藏"} hint="收藏的项目会固定排在书架最前面">
+            <span className="re-star" onClick={handleToggleFavorite}>
+              {project.isFavorite ? "★" : "☆"}
+            </span>
+          </Tip>
         </div>
 
         <div className="re-card-meta">
@@ -217,43 +226,53 @@ export const ProjectCard = memo(function ProjectCard({ project, onUpdate, onShow
           {project.labels && project.labels.length > 0 ? (
             <>
               {project.labels.slice(0, 3).map((label) => (
-                <span
+                <button
                   key={label}
-                  className="inline-flex items-center px-2 py-0.5 bg-blue-50 text-blue-600 rounded text-xs font-medium truncate max-w-[80px]"
-                  title={label}
+                  type="button"
+                  onClick={(e) => {
+                    if (!onLabelClick) return;
+                    e.stopPropagation();
+                    onLabelClick(label);
+                  }}
+                  className="inline-flex items-center px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded text-xs font-medium truncate max-w-[88px] transition-colors"
+                  title={onLabelClick ? `按标签「${label}」筛选` : label}
                 >
                   {label}
-                </span>
+                </button>
               ))}
               {project.labels.length > 3 && (
-                <span className="inline-flex items-center px-2 py-0.5 bg-gray-100 text-gray-500 rounded text-xs font-medium">
-                  +{project.labels.length - 3}
-                </span>
+                <Tip label="更多标签" hint={project.labels.slice(3).join(" · ")}>
+                  <span className="inline-flex items-center px-2 py-0.5 bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 rounded text-xs font-medium">
+                    +{project.labels.length - 3}
+                  </span>
+                </Tip>
               )}
             </>
           ) : (
-            <span className="text-xs text-gray-300">暂无标签</span>
+            <span className="text-xs text-gray-300 dark:text-gray-600">暂无标签</span>
           )}
 
           {/* 添加标签按钮 */}
-          <button
-            onClick={handleOpenLabelModal}
-            className="inline-flex items-center justify-center w-5 h-5 bg-gray-50 text-gray-400 hover:bg-blue-50 hover:text-blue-500 rounded text-xs border border-dashed border-gray-300 hover:border-blue-300 transition-colors ml-1"
-            title="编辑标签"
-          >
-            <Plus size={12} />
-          </button>
+          <Tip label="编辑项目标签">
+            <button
+              onClick={handleOpenLabelModal}
+              className="inline-flex items-center justify-center w-5 h-5 bg-gray-50 dark:bg-gray-800 text-gray-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 hover:text-blue-500 rounded text-xs border border-dashed border-gray-300 dark:border-gray-600 hover:border-blue-300 transition-colors ml-1"
+            >
+              <Plus size={12} />
+            </button>
+          </Tip>
         </div>
 
         <div className="re-card-path">
-          <span className="re-card-path-text">{project.path}</span>
-          <button
-            className={`re-card-path-copy ${copiedPath ? "re-card-path-copied" : ""}`}
-            title="复制路径"
-            onClick={handleCopyPath}
-          >
-            {copiedPath ? "✓" : <Copy size={11} />}
-          </button>
+          <span className="re-card-path-text" title={project.path}>{project.path}</span>
+          <Tip label={copiedPath ? "已复制路径" : "复制项目路径"}>
+            <button
+              className={`re-card-path-copy ${copiedPath ? "re-card-path-copied" : ""}`}
+              onClick={handleCopyPath}
+            >
+              {copiedPath ? "✓" : <Copy size={11} />}
+            </button>
+          </Tip>
         </div>
 
         <div className="re-card-footer">
@@ -319,39 +338,43 @@ export const ProjectCard = memo(function ProjectCard({ project, onUpdate, onShow
           })()}
 
           <div className="re-card-actions">
-            <button
-              className="re-icon-btn re-icon-btn-editor"
-              title={editorTitle}
-              onClick={handleOpenEditor}
-              onContextMenu={handleEditorContextMenu}
-            >
-              <span className="editor-icon-text">{editorIconText}</span>
-            </button>
-            <button
-              className="re-icon-btn"
-              title="打开文件夹"
-              onClick={handleOpenExplorer}
-            >
-              <FolderOpen size={15} />
-            </button>
-            <button
-              className="re-icon-btn"
-              title="终端（右键打开 Claude Code）"
-              onClick={handleOpenTerminal}
-              onContextMenu={handleTerminalContextMenu}
-            >
-              <Terminal size={15} />
-            </button>
-            <button
-              className="re-icon-btn re-icon-btn-danger"
-              title="删除"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowDeleteDialog(true);
-              }}
-            >
-              <Trash2 size={14} />
-            </button>
+            <Tip label={currentEditor ? `用 ${currentEditor.name} 打开` : "在编辑器中打开"} hint="右键可切换其他编辑器">
+              <button
+                className="re-icon-btn re-icon-btn-editor"
+                onClick={handleOpenEditor}
+                onContextMenu={handleEditorContextMenu}
+              >
+                <span className="editor-icon-text">{editorIconText}</span>
+              </button>
+            </Tip>
+            <Tip label="在文件管理器中打开">
+              <button
+                className="re-icon-btn"
+                onClick={handleOpenExplorer}
+              >
+                <FolderOpen size={15} />
+              </button>
+            </Tip>
+            <Tip label="在终端中打开" hint="右键可快捷启动 Claude Code">
+              <button
+                className="re-icon-btn"
+                onClick={handleOpenTerminal}
+                onContextMenu={handleTerminalContextMenu}
+              >
+                <Terminal size={15} />
+              </button>
+            </Tip>
+            <Tip label="移出书架 / 删除项目" hint="弹窗内可选择仅移出书架或删除本地目录">
+              <button
+                className="re-icon-btn re-icon-btn-danger"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowDeleteDialog(true);
+                }}
+              >
+                <Trash2 size={14} />
+              </button>
+            </Tip>
           </div>
         </div>
       </div>

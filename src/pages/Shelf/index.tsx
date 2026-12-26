@@ -1,16 +1,16 @@
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ProjectCard, ScanResultDialog, ProjectDetailPanel, AddProjectDialog, AddCategoryDialog, CategorySelector, LabelSelector } from "@/components/project";
-import { FloatingCategoryBall, showToast } from "@/components/ui";
+import { FloatingCategoryBall, showToast, Tip } from "@/components/ui";
 import { confirmDialog } from "@/components/common/useConfirm";
-import { MoreVertical, Plus, CheckSquare, Square, Trash2, Tag, Bookmark, ChevronLeft, ChevronRight, X, RotateCcw } from "lucide-react";
+import { MoreVertical, Plus, CheckSquare, Square, Trash2, Tag, Bookmark, ChevronLeft, ChevronRight, X, RotateCcw, RefreshCw, ArrowUpDown } from "lucide-react";
 import { useProjectsStore } from "@/stores/projectsStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { Project, GitRepo, GitStatus } from "@/types";
 import { getProjects, addProject, removeProject, updateProject } from "@/services/db";
 import { scanDirectory } from "@/services/git";
-import { getCachedProjectGitSummary } from "@/services/git/gitStatusCache";
+import { getCachedProjectGitSummary, invalidateProjectGitCache, subscribeGitCacheInvalidation } from "@/services/git/gitStatusCache";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Dropdown, FilterPopover } from "@/components/ui";
 import { MacWindowControls } from "@/components/layout/MacWindowControls";
@@ -19,6 +19,19 @@ import { errMsg } from "@/utils/errMsg";
 const ResumeGenerator = lazy(() =>
   import("../Toolbox/ResumeGenerator").then((m) => ({ default: m.ResumeGenerator }))
 );
+
+type ShelfSortBy = "name" | "recent" | "activity";
+const SHELF_SORT_KEY = "codeshelf.shelf.sortBy";
+
+function readShelfSortBy(): ShelfSortBy {
+  try {
+    const v = localStorage.getItem(SHELF_SORT_KEY);
+    if (v === "name" || v === "recent" || v === "activity") return v;
+  } catch {
+    // ignore storage errors
+  }
+  return "name";
+}
 
 export function ShelfPage() {
   const {
@@ -49,6 +62,10 @@ export function ShelfPage() {
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [onlyStarred, setOnlyStarred] = useState(false);
   const [onlyModified, setOnlyModified] = useState(false);
+  const [onlyAhead, setOnlyAhead] = useState(false);
+  const [sortBy, setSortBy] = useState<ShelfSortBy>(() => readShelfSortBy());
+  const [refreshingGit, setRefreshingGit] = useState(false);
+  const [gitMapLoaded, setGitMapLoaded] = useState(false);
   const [showAddProjectDialog, setShowAddProjectDialog] = useState(false);
   const [addProjectInitialPath, setAddProjectInitialPath] = useState<string | null>(null);
   const [showAddCategoryDialog, setShowAddCategoryDialog] = useState(false);
@@ -113,12 +130,46 @@ export function ShelfPage() {
     }
   }, [selectedProjectId, projects]);
 
-  // 当启用 onlyModified 筛选时，加载所有项目的 git 状态
+  const needsGitMap = onlyModified || onlyAhead || sortBy === "activity";
+
+  // 当启用按未提交/待推送筛选或按活跃改动排序时，加载所有项目的 git 状态
   useEffect(() => {
-    if (onlyModified && projects.length > 0) {
+    if (needsGitMap && projects.length > 0) {
       loadAllGitStatus();
     }
-  }, [onlyModified, projects.length]);
+  }, [needsGitMap, projects.length]);
+
+  // 详情页提交/推送/拉取导致缓存失效时，若当前启用了依赖 Git 状态的筛选/排序则同步重拉
+  useEffect(() => {
+    return subscribeGitCacheInvalidation(() => {
+      if (needsGitMap && projects.length > 0) {
+        loadAllGitStatus();
+      }
+    });
+  }, [needsGitMap, projects.length]);
+
+  function handleChangeSort(next: ShelfSortBy) {
+    setSortBy(next);
+    try {
+      localStorage.setItem(SHELF_SORT_KEY, next);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleRefreshAllGitStatus() {
+    if (refreshingGit) return;
+    setRefreshingGit(true);
+    try {
+      invalidateProjectGitCache();
+      if (needsGitMap && projects.length > 0) {
+        await loadAllGitStatus(true);
+      }
+      showToast("success", "已刷新全部项目 Git 状态");
+    } finally {
+      setTimeout(() => setRefreshingGit(false), 300);
+    }
+  }
 
   /**
    * 批量操作逐项执行并**对账**。
@@ -165,14 +216,14 @@ export function ShelfPage() {
     }
   }
 
-  // 复用共享 TTL + 并发限流缓存，避免开启「只看有修改」时与卡片重复并发拉起 N 个 git 子进程
-  async function loadAllGitStatus() {
+  // 复用共享 TTL + 并发限流缓存，避免开启筛选/排序时与卡片重复并发拉起 N 个 git 子进程
+  async function loadAllGitStatus(force = false) {
     const statusMap: Record<string, GitStatus> = {};
     const failed = new Set<string>();
     await Promise.all(
       projects.map(async (project) => {
         try {
-          const { status } = await getCachedProjectGitSummary(project.path);
+          const { status } = await getCachedProjectGitSummary(project.path, { force });
           statusMap[project.id] = status;
         } catch (error) {
           console.error(`Failed to get git status for ${project.name}:`, error);
@@ -182,6 +233,7 @@ export function ShelfPage() {
     );
     setGitStatusMap(statusMap);
     setGitErrorIds(failed);
+    setGitMapLoaded(true);
   }
 
   // 监听滚动，显示/隐藏浮动分类球
@@ -487,24 +539,42 @@ export function ShelfPage() {
     }
   }
 
+  // 每个分类的项目数（展示在分类栏）
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = { 全部: projects.length };
+    for (const p of projects) {
+      for (const t of p.tags) {
+        counts[t] = (counts[t] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [projects]);
+
   // Filter & sort projects (memoized)
   const sortedProjects = useMemo(() => {
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     const filtered = projects.filter((p) => {
       const matchesSearch =
         !q ||
         p.name.toLowerCase().includes(q) ||
-        p.path.toLowerCase().includes(q);
+        p.path.toLowerCase().includes(q) ||
+        p.tags.some((t) => t.toLowerCase().includes(q)) ||
+        (p.labels || []).some((l) => l.toLowerCase().includes(q));
       if (!matchesSearch) return false;
 
       if (activeCat !== "全部" && !p.tags.includes(activeCat)) return false;
       if (onlyStarred && !p.isFavorite) return false;
 
       if (onlyModified) {
+        if (!gitMapLoaded && !gitStatusMap[p.id]) return true;
         const status = gitStatusMap[p.id];
-        if (!status) return true;
-        if (gitErrorIds.has(p.id)) return true;
-        if (status.isClean) return false;
+        if (!status || gitErrorIds.has(p.id) || status.isClean) return false;
+      }
+
+      if (onlyAhead) {
+        if (!gitMapLoaded && !gitStatusMap[p.id]) return true;
+        const status = gitStatusMap[p.id];
+        if (!status || gitErrorIds.has(p.id) || (status.ahead || 0) <= 0) return false;
       }
 
       if (selectedLabelFilters.length > 0) {
@@ -520,15 +590,46 @@ export function ShelfPage() {
     return filtered.sort((a, b) => {
       if (a.isFavorite && !b.isFavorite) return -1;
       if (!a.isFavorite && b.isFavorite) return 1;
+
+      if (sortBy === "recent") {
+        const at = a.lastOpened ? new Date(a.lastOpened).getTime() : 0;
+        const bt = b.lastOpened ? new Date(b.lastOpened).getTime() : 0;
+        if (at !== bt) return bt - at;
+      } else if (sortBy === "activity") {
+        const sa = gitStatusMap[a.id];
+        const sb = gitStatusMap[b.id];
+        const score = (s?: GitStatus) => {
+          if (!s) return 0;
+          const dirty = s.isClean ? 0 : 2;
+          const ahead = (s.ahead || 0) > 0 ? 1 : 0;
+          return dirty + ahead;
+        };
+        const diff = score(sb) - score(sa);
+        if (diff !== 0) return diff;
+      }
+
       return a.name.localeCompare(b.name);
     });
-  }, [projects, searchQuery, activeCat, onlyStarred, onlyModified, gitStatusMap, gitErrorIds, selectedLabelFilters]);
+  }, [
+    projects,
+    searchQuery,
+    activeCat,
+    onlyStarred,
+    onlyModified,
+    onlyAhead,
+    sortBy,
+    gitMapLoaded,
+    gitStatusMap,
+    gitErrorIds,
+    selectedLabelFilters,
+  ]);
 
   const hasActiveFilters = Boolean(
     searchQuery.trim() ||
     activeCat !== "全部" ||
     onlyStarred ||
     onlyModified ||
+    onlyAhead ||
     selectedLabelFilters.length > 0
   );
 
@@ -537,6 +638,7 @@ export function ShelfPage() {
     setSelectedTags([]);
     setOnlyStarred(false);
     setOnlyModified(false);
+    setOnlyAhead(false);
     setSelectedLabelFilters([]);
   }
 
@@ -593,7 +695,7 @@ export function ShelfPage() {
           <div className="re-search-box">
             <input
               id="searchInput"
-              placeholder="搜索项目名称或路径…（按 / 聚焦）"
+              placeholder="搜索项目名、路径、分类或标签…（按 / 聚焦）"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -619,12 +721,26 @@ export function ShelfPage() {
 
         {/* Actions - Reorganized */}
         <div className="re-actions flex items-center gap-2">
+          {/* Refresh All Git Status */}
+          <Tip label="刷新全部 Git 状态" hint="外部提交或切分支后，点此重新检测所有项目的未提交与待推送数" side="bottom">
+            <button
+              type="button"
+              className="re-btn flex items-center justify-center px-2.5"
+              onClick={handleRefreshAllGitStatus}
+              disabled={refreshingGit}
+            >
+              <RefreshCw size={15} className={refreshingGit ? "animate-spin" : ""} />
+            </button>
+          </Tip>
+
           {/* Filter Button */}
           <FilterPopover
             onlyStarred={onlyStarred}
             onlyModified={onlyModified}
+            onlyAhead={onlyAhead}
             onStarredChange={setOnlyStarred}
             onModifiedChange={setOnlyModified}
+            onAheadChange={setOnlyAhead}
             availableLabels={allLabels}
             selectedLabels={selectedLabelFilters}
             onLabelsChange={setSelectedLabelFilters}
@@ -700,6 +816,7 @@ export function ShelfPage() {
                 onClick={() => setSelectedTags(c === "全部" ? [] : [c])}
               >
                 {c}
+                <span className="ml-1 opacity-60 text-[11px]">{categoryCounts[c] ?? 0}</span>
               </span>
             ))}
           </div>
@@ -709,17 +826,33 @@ export function ShelfPage() {
             <ChevronRight size={14} />
           </button>
         )}
-        {hasActiveFilters && (
-          <button
-            type="button"
-            onClick={resetAllFilters}
-            className="ml-auto flex-shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
-            title="重置搜索、分类、收藏与标签筛选"
-          >
-            <RotateCcw size={12} />
-            重置筛选 ({sortedProjects.length}/{projects.length})
-          </button>
-        )}
+        <div className="ml-auto flex items-center gap-2 flex-shrink-0">
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
+              title="重置搜索、分类、收藏与标签筛选"
+            >
+              <RotateCcw size={12} />
+              重置筛选 ({sortedProjects.length}/{projects.length})
+            </button>
+          )}
+          <Tip label="切换书架排序方式" hint="收藏项目始终排在最前">
+            <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-xs text-gray-600 dark:text-gray-300">
+              <ArrowUpDown size={12} className="text-gray-400 shrink-0" />
+              <select
+                value={sortBy}
+                onChange={(e) => handleChangeSort(e.target.value as ShelfSortBy)}
+                className="bg-transparent outline-none cursor-pointer text-xs"
+              >
+                <option value="name">名称 A-Z</option>
+                <option value="recent">最近打开</option>
+                <option value="activity">改动/待推优先</option>
+              </select>
+            </div>
+          </Tip>
+        </div>
       </div>
 
       {/* Batch Action Bar */}
@@ -830,6 +963,11 @@ export function ShelfPage() {
                   onUpdate={handleProjectUpdate}
                   onShowDetail={batchMode ? () => toggleSelectProject(project.id) : handleShowProjectDetail}
                   onDelete={handleProjectDelete}
+                  onLabelClick={(label) =>
+                    setSelectedLabelFilters((prev) =>
+                      prev.includes(label) ? prev : [...prev, label]
+                    )
+                  }
                 />
               </div>
             ))}

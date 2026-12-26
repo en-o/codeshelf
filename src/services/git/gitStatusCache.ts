@@ -16,6 +16,7 @@ const MAX_CONCURRENCY = 4;
 
 const summaryCache = new Map<string, CacheEntry<ProjectGitSummary>>();
 const inFlight = new Map<string, Promise<ProjectGitSummary>>();
+const listeners = new Set<(projectPath?: string) => void>();
 
 let activeCount = 0;
 const queue: Array<() => void> = [];
@@ -42,7 +43,7 @@ function runLimited<T>(task: () => Promise<T>): Promise<T> {
 
 /**
  * 带 30s TTL 缓存、并发限流（最多 4 路）与同路径去重的 Git 摘要查询。
- * 彻底消除每次切回书架同时拉起 N×2 个 git 子进程，并被 ProjectCard 与「只看有修改」筛选共用。
+ * 彻底消除每次切回书架同时拉起 N×2 个 git 子进程，并被 ProjectCard 与筛选共用。
  */
 export function getCachedProjectGitSummary(
   projectPath: string,
@@ -75,10 +76,23 @@ export function getCachedProjectGitSummary(
   return promise;
 }
 
+/**
+ * 清除单个或全部项目的 Git 摘要缓存，并通知已挂载的书架卡片立刻刷新。
+ */
 export function invalidateProjectGitCache(projectPath?: string): void {
   if (projectPath) {
     summaryCache.delete(projectPath);
   } else {
     summaryCache.clear();
   }
+  listeners.forEach((fn) => fn(projectPath));
+}
+
+export function subscribeGitCacheInvalidation(
+  listener: (projectPath?: string) => void,
+): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }

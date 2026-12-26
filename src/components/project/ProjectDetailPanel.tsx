@@ -29,6 +29,7 @@ import {
   type ConflictFileContent,
   type StashEntry,
 } from "@/services/git";
+import { invalidateProjectGitCache } from "@/services/git/gitStatusCache";
 import { updateProject } from "@/services/db";
 import { invoke } from "@tauri-apps/api/core";
 import { useUiStore } from "@/stores/uiStore";
@@ -842,6 +843,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
           sourceRemote={currentRemote}
           onClose={() => setShowSyncModal(false)}
           onSuccess={() => {
+            invalidateProjectGitCache(project.path);
             loadProjectDetails();
             markProjectDirty(project.path);
           }}
@@ -855,7 +857,10 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
           currentBranch={gitStatus.branch}
           initialCreateMode={branchModalMode === "create"}
           onClose={() => setBranchModalMode(null)}
-          onBranchChange={loadProjectDetails}
+          onBranchChange={() => {
+            invalidateProjectGitCache(project.path);
+            loadProjectDetails();
+          }}
         />
       )}
 
@@ -878,6 +883,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
           initialRemote={currentRemote}
           onClose={() => setShowPushModal(false)}
           onSuccess={() => {
+            invalidateProjectGitCache(project.path);
             loadProjectDetails();
             markProjectDirty(project.path);
           }}
@@ -892,6 +898,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
           commit={resetCommit}
           onClose={() => setResetCommit(null)}
           onSuccess={() => {
+            invalidateProjectGitCache(project.path);
             loadProjectDetails();
             markProjectDirty(project.path);
           }}
@@ -906,6 +913,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
           currentBranch={gitStatus?.branch}
           onClose={() => setShowCommitModal(false)}
           onSuccess={() => {
+            invalidateProjectGitCache(project.path);
             loadProjectDetails();
             markProjectDirty(project.path);
           }}
