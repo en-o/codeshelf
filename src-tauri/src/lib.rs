@@ -68,6 +68,15 @@ pub fn run() {
                 app_setup::add_projects_by_paths(app, paths);
             }
 
+            // macOS：应用已在后台运行（窗口隐藏到托盘）时，用户再次点击 Dock 图标、
+            // 或从 Spotlight / 启动台 / 应用程序文件夹重新打开它，系统发的是 Reopen 事件，
+            // 不会新起进程。不处理的话窗口永远不出来 —— 菜单栏图标被刘海或其他图标挤掉
+            // 的机器上，应用就变成「在运行但打不开」。
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = &event {
+                app_setup::focus_main_window(app);
+            }
+
             if let RunEvent::Exit = event {
                 keyboard_hook::stop_hook_from_manager(app);
                 // 杀掉仍在跑的 resume-agent node 子进程，防止孤儿进程继续调用 LLM

@@ -81,7 +81,8 @@ export function AppearanceSettings({ onClose }: AppearanceSettingsProps) {
               <div className="min-w-0">
                 <div className="text-sm font-medium text-gray-900">在 Dock 显示图标</div>
                 <div className="text-xs text-gray-500 mt-0.5">
-                  开启后可在 Dock 点击图标唤起窗口，避免菜单栏图标被挤掉后无入口。
+                  开启后 Dock 会常驻图标，点击即可唤起窗口。菜单栏图标被刘海或其他图标挤掉时建议开启；
+                  关闭时也可通过 Spotlight / 启动台再次打开应用，或使用全局快捷键 {IS_MAC ? "⌃⌥C" : "Ctrl+Alt+C"} 显示/隐藏窗口。
                 </div>
               </div>
             </div>
