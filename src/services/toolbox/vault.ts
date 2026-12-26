@@ -77,6 +77,10 @@ export function vaultChangeMasterPassword(
   return invoke("vault_change_master_password", { oldPassword, newPassword });
 }
 
+export function vaultResetMasterPassword(newPassword: string): Promise<VaultStatus> {
+  return invoke("vault_reset_master_password", { newPassword });
+}
+
 export function vaultUpdateSettings(
   autoLockSecs: number,
   clipboardClearSecs: number,

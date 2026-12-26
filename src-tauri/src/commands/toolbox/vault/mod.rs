@@ -657,6 +657,72 @@ pub async fn vault_change_master_password(
     build_status().await
 }
 
+/// 忘记主密码时的强制重置：
+/// 在单个 SQLite 事务内清空所有条目的加密敏感字段（包括全局加密与独立二级密码条目，
+/// 保留所有条目的标题、URL、分组、标签与普通备注方便对照重新录入），
+/// 并重新设置新的全局主密码。
+#[tauri::command]
+#[specta::specta]
+pub async fn vault_reset_master_password(new_password: String) -> AppResult<VaultStatus> {
+    if new_password.chars().count() < 4 {
+        return Err(AppError::from("新主密码长度至少 4 位".to_string()));
+    }
+
+    let new_salt: [u8; 16] = crypto::random_bytes()?;
+    let new_key = derive_key_async(new_password, new_salt).await?;
+    let new_verifier = crypto::make_verifier(&new_key)?;
+    let new_salt_b64 = crypto::encode_b64(&new_salt);
+    let now = current_time();
+
+    let mut tx = pool()
+        .begin()
+        .await
+        .map_err(|e| AppError::from(format!("开启重置事务失败: {}", e)))?;
+
+    sqlx::query(
+        "UPDATE vault_entries
+         SET has_secret = 0,
+             lock_mode = 'none',
+             secret_ciphertext = NULL,
+             secret_nonce = NULL,
+             secret_salt = NULL,
+             secret_version = 1,
+             updated_at = ?
+         WHERE has_secret = 1 OR lock_mode != 'none'",
+    )
+    .bind(&now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| AppError::from(format!("清空密码本加密数据失败: {}", e)))?;
+
+    sqlx::query(
+        "INSERT INTO vault_meta (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(META_MASTER_SALT)
+    .bind(&new_salt_b64)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| AppError::from(format!("写入新主密码盐值失败: {}", e)))?;
+
+    sqlx::query(
+        "INSERT INTO vault_meta (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(META_MASTER_VERIFIER)
+    .bind(&new_verifier)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| AppError::from(format!("写入新主密码校验串失败: {}", e)))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| AppError::from(format!("提交重置事务失败: {}", e)))?;
+
+    record_auth_success(Some(new_key));
+    build_status().await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn vault_list_entries() -> AppResult<Vec<VaultEntrySummary>> {

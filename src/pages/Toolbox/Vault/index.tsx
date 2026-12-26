@@ -940,9 +940,16 @@ export function VaultTool({ onBack }: VaultToolProps) {
             setAuthModal(null);
             setPendingAfterUnlock(null);
           }}
-          onSuccess={(nextStatus) => {
+          onSuccess={(nextStatus, didReset) => {
             setStatus(nextStatus);
             setAuthModal(null);
+            if (didReset) {
+              setRevealed(null);
+              setEditingEntry(null);
+              setPendingAfterUnlock(null);
+              void refreshAll();
+              return;
+            }
             const cb = pendingAfterUnlock;
             setPendingAfterUnlock(null);
             cb?.();

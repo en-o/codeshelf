@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Eye, EyeOff, KeyRound, Lock, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { Button, showToast } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import { errMsg } from "@/utils/errMsg";
 import {
   vaultChangeMasterPassword,
+  vaultResetMasterPassword,
   vaultSetupMasterPassword,
   vaultUnlock,
   vaultUpdateSettings,
@@ -14,7 +16,7 @@ interface MasterPasswordModalProps {
   mode: "setup" | "unlock" | "settings";
   status: VaultStatus;
   onClose: () => void;
-  onSuccess: (nextStatus: VaultStatus) => void;
+  onSuccess: (nextStatus: VaultStatus, didReset?: boolean) => void;
 }
 
 const AUTO_LOCK_OPTIONS = [
@@ -45,6 +47,7 @@ export function MasterPasswordModal({
   const [autoLockSecs, setAutoLockSecs] = useState(status.autoLockSecs);
   const [clipClearSecs, setClipClearSecs] = useState(status.clipboardClearSecs);
   const [busy, setBusy] = useState(false);
+  const [resetMode, setResetMode] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -58,6 +61,28 @@ export function MasterPasswordModal({
     e.preventDefault();
     setBusy(true);
     try {
+      if (resetMode) {
+        if (password.length < 4) {
+          showToast("warning", "新主密码长度至少 4 位");
+          return;
+        }
+        if (password !== confirmPw) {
+          showToast("warning", "两次输入的新主密码不一致");
+          return;
+        }
+        const ok = await confirmDialog({
+          title: "确认强制重置主密码并清空所有密码？",
+          description:
+            "此操作将永久删除所有导航条目和密码本条目中保存的账号、密码、隐私备注及独立二级密码（仅保留标题、链接、分组与普通备注）。确定继续吗？",
+          variant: "danger",
+          confirmLabel: "清空并重置",
+        });
+        if (!ok) return;
+        const next = await vaultResetMasterPassword(password);
+        showToast("success", "主密码已强制重置", "所有已保存的密码已清空，请按需重新录入");
+        onSuccess(next, true);
+        return;
+      }
       if (mode === "setup") {
         if (password.length < 4) {
           showToast("warning", "主密码长度至少 4 位");
@@ -121,11 +146,13 @@ export function MasterPasswordModal({
               <Lock size={18} className="text-blue-500" />
             )}
             <h3 className="modal-title text-base font-semibold">
-              {mode === "setup"
-                ? "设置全局主密码"
-                : mode === "unlock"
-                  ? "解锁密码本"
-                  : "安全设置与修改主密码"}
+              {resetMode
+                ? "强制重置主密码"
+                : mode === "setup"
+                  ? "设置全局主密码"
+                  : mode === "unlock"
+                    ? "解锁密码本"
+                    : "安全设置与修改主密码"}
             </h3>
           </div>
           <button
@@ -139,7 +166,17 @@ export function MasterPasswordModal({
 
         <form onSubmit={handleSubmit}>
           <div className="modal-body space-y-4">
-            {mode === "setup" && (
+            {resetMode && (
+              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 dark:border-red-800/60 dark:bg-red-900/20 p-3 text-xs text-red-700 dark:text-red-300">
+                <ShieldAlert size={15} className="shrink-0 mt-0.5" />
+                <p>
+                  强制重置会<b>永久删除所有导航条目与密码本条目中记录的账号、密码、隐私备注及独立二级密码</b>
+                  （保留标题、链接、分组和普通备注，方便你对照重新录入）。请设置新的全局主密码。
+                </p>
+              </div>
+            )}
+
+            {mode === "setup" && !resetMode && (
               <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-800/60 dark:bg-amber-900/20 p-3 text-xs text-amber-800 dark:text-amber-300">
                 <ShieldAlert size={15} className="shrink-0 mt-0.5" />
                 <p>
@@ -149,7 +186,7 @@ export function MasterPasswordModal({
               </div>
             )}
 
-            {mode === "settings" && (
+            {mode === "settings" && !resetMode && (
               <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
@@ -189,7 +226,7 @@ export function MasterPasswordModal({
               </div>
             )}
 
-            {mode === "settings" && status.hasMasterPassword && (
+            {mode === "settings" && status.hasMasterPassword && !resetMode && (
               <div className="border-t border-gray-100 dark:border-gray-800 pt-3 space-y-3">
                 <div className="text-xs font-semibold text-gray-700 dark:text-gray-300">
                   修改全局主密码（留空则不修改；条目独立密码不受影响）
@@ -212,13 +249,15 @@ export function MasterPasswordModal({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={
-                      mode === "unlock"
-                        ? "输入全局主密码"
-                        : mode === "setup"
-                          ? "设置全局主密码（至少 4 位）"
-                          : "输入新全局主密码（至少 4 位）"
+                      resetMode
+                        ? "输入新全局主密码（至少 4 位）"
+                        : mode === "unlock"
+                          ? "输入全局主密码"
+                          : mode === "setup"
+                            ? "设置全局主密码（至少 4 位）"
+                            : "输入新全局主密码（至少 4 位）"
                     }
-                    autoFocus={mode !== "settings"}
+                    autoFocus={mode !== "settings" || resetMode}
                     className="w-full rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2 pr-9 text-sm"
                   />
                   <button
@@ -230,7 +269,7 @@ export function MasterPasswordModal({
                   </button>
                 </div>
 
-                {mode !== "unlock" && (
+                {(resetMode || mode !== "unlock") && (
                   <input
                     type={showPw ? "text" : "password"}
                     value={confirmPw}
@@ -241,20 +280,58 @@ export function MasterPasswordModal({
                 )}
               </div>
             )}
+
+            {status.hasMasterPassword && (mode === "settings" || mode === "unlock") && (
+              <div className="flex justify-end pt-1">
+                {resetMode ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetMode(false);
+                      setPassword("");
+                      setConfirmPw("");
+                    }}
+                    className="text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+                  >
+                    返回
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetMode(true);
+                      setOldPw("");
+                      setPassword("");
+                      setConfirmPw("");
+                    }}
+                    className="text-xs text-red-500 hover:text-red-600 hover:underline"
+                  >
+                    忘记原主密码？强制重置并清空所有密码
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="modal-footer">
             <Button type="button" variant="secondary" size="sm" onClick={onClose}>
               取消
             </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={busy}>
+            <Button
+              type="submit"
+              variant={resetMode ? "danger" : "primary"}
+              size="sm"
+              disabled={busy}
+            >
               {busy
                 ? "处理中..."
-                : mode === "setup"
-                  ? "设置并解锁"
-                  : mode === "unlock"
-                    ? "解锁"
-                    : "保存"}
+                : resetMode
+                  ? "清空并重置"
+                  : mode === "setup"
+                    ? "设置并解锁"
+                    : mode === "unlock"
+                      ? "解锁"
+                      : "保存"}
             </Button>
           </div>
         </form>

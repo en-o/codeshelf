@@ -37,6 +37,10 @@ interface UiState {
   toolboxHomeSignal: number;
   requestToolboxHome: () => void;
 
+  /** 工具箱当前打开的工具（工具内的标题栏据此渲染「工具切换器」；不在工具箱内时为 null） */
+  activeToolId: ToolType | null;
+  setActiveToolId: (id: ToolType | null) => void;
+
   popupAutoHideWindow: boolean;
   setPopupAutoHideWindow: (v: boolean) => void;
 
@@ -91,6 +95,9 @@ export const useUiStore = create<UiState>()((set) => ({
   setShowCommandPalette: (showCommandPalette) => set({ showCommandPalette }),
   toggleCommandPalette: () =>
     set((state) => ({ showCommandPalette: !state.showCommandPalette })),
+
+  activeToolId: null,
+  setActiveToolId: (activeToolId) => set({ activeToolId }),
 
   toolboxHomeSignal: 0,
   requestToolboxHome: () =>

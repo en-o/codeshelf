@@ -262,6 +262,7 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         toolbox::vault::vault_unlock,
         toolbox::vault::vault_lock,
         toolbox::vault::vault_change_master_password,
+        toolbox::vault::vault_reset_master_password,
         toolbox::vault::vault_update_settings,
         toolbox::vault::vault_list_entries,
         toolbox::vault::vault_get_group_order,

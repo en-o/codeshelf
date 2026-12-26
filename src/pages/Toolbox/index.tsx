@@ -6,34 +6,17 @@ import { useUiStore } from "@/stores/uiStore";
 import { MacWindowControls } from "@/components/layout/MacWindowControls";
 import { ToolPanelHeader } from "./ToolPanelHeader";
 import { TOOL_CATALOG } from "./toolCatalog";
+import {
+  MAX_RECENT_TOOLS,
+  readPinnedTools,
+  readRecentTools,
+  writePinnedTools,
+  writeRecentTools,
+} from "./toolPrefs";
+import { IS_MAC } from "@/utils/platform";
 import type { ToolType } from "@/types/toolbox";
 
 export { ToolPanelHeader };
-
-const PINNED_TOOLS_KEY = "codeshelf.toolbox.pinnedTools";
-const RECENT_TOOLS_KEY = "codeshelf.toolbox.recentTools";
-const MAX_RECENT_TOOLS = 4;
-const VALID_TOOL_IDS = new Set<string>(TOOL_CATALOG.map((t) => t.id));
-
-function readStoredToolIds(key: string): ToolType[] {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((id): id is ToolType => typeof id === "string" && VALID_TOOL_IDS.has(id));
-  } catch {
-    return [];
-  }
-}
-
-function writeStoredToolIds(key: string, ids: ToolType[]) {
-  try {
-    localStorage.setItem(key, JSON.stringify(ids));
-  } catch {
-    // ignore storage quota errors
-  }
-}
 
 // 14 个工具箱子页面全部按需懒加载，避免冷启一次性打包/解析 530KB+ 代码（含 qrcode 等重依赖）
 const FileDownloader = lazy(() => import("./FileDownloader").then((m) => ({ default: m.FileDownloader })));
@@ -61,6 +44,7 @@ export function ToolboxPage() {
     toolboxHomeSignal,
     clearToolboxDockerProject,
     clearToolboxNavigateTarget,
+    setActiveToolId,
   } = useUiStore(
     useShallow((s) => ({
       toolboxDockerProjectName: s.toolboxDockerProjectName,
@@ -69,29 +53,88 @@ export function ToolboxPage() {
       toolboxHomeSignal: s.toolboxHomeSignal,
       clearToolboxDockerProject: s.clearToolboxDockerProject,
       clearToolboxNavigateTarget: s.clearToolboxNavigateTarget,
+      setActiveToolId: s.setActiveToolId,
     }))
   );
   const [activeTool, setActiveTool] = useState<ToolType | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [pinnedIds, setPinnedIds] = useState<ToolType[]>(() => readStoredToolIds(PINNED_TOOLS_KEY));
-  const [recentIds, setRecentIds] = useState<ToolType[]>(() => readStoredToolIds(RECENT_TOOLS_KEY));
+  const [pinnedIds, setPinnedIds] = useState<ToolType[]>(() => readPinnedTools());
+  const [recentIds, setRecentIds] = useState<ToolType[]>(() => readRecentTools());
   const lastHomeSignalRef = useRef(toolboxHomeSignal);
+  const historyRef = useRef<{ stack: ToolType[]; index: number }>({ stack: [], index: -1 });
+  const isHistoryNavRef = useRef(false);
+
+  // 同步当前工具 ID 到 uiStore，供标题栏 ToolSwitcher 读取；离开工具箱页面时清空
+  useEffect(() => {
+    setActiveToolId(activeTool);
+  }, [activeTool, setActiveToolId]);
+
+  useEffect(() => {
+    return () => setActiveToolId(null);
+  }, [setActiveToolId]);
 
   function openTool(toolId: ToolType) {
     setActiveTool(toolId);
+    if (!isHistoryNavRef.current) {
+      const h = historyRef.current;
+      if (h.stack[h.index] !== toolId) {
+        const nextStack = h.stack.slice(0, h.index + 1);
+        nextStack.push(toolId);
+        // 上限 20 条，避免长期运行无限增长
+        if (nextStack.length > 20) nextStack.shift();
+        h.stack = nextStack;
+        h.index = nextStack.length - 1;
+      }
+    }
+    isHistoryNavRef.current = false;
+
     setRecentIds((prev) => {
       const next = [toolId, ...prev.filter((id) => id !== toolId)].slice(0, MAX_RECENT_TOOLS);
-      writeStoredToolIds(RECENT_TOOLS_KEY, next);
+      writeRecentTools(next);
       return next;
     });
   }
+
+  // 在工具内支持 ⌘[ / ⌘]（Windows: Alt+← / Alt+→）前后切换最近打开过的工具
+  useEffect(() => {
+    if (!activeTool) return;
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      const isBack = IS_MAC
+        ? e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "["
+        : e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowLeft";
+      const isForward = IS_MAC
+        ? e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "]"
+        : e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowRight";
+      if (!isBack && !isForward) return;
+
+      const h = historyRef.current;
+      const nextIdx = isBack ? h.index - 1 : h.index + 1;
+      if (nextIdx >= 0 && nextIdx < h.stack.length) {
+        e.preventDefault();
+        h.index = nextIdx;
+        isHistoryNavRef.current = true;
+        openTool(h.stack[nextIdx]);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTool]);
 
   function togglePin(toolId: ToolType, e: React.MouseEvent) {
     e.stopPropagation();
     setPinnedIds((prev) => {
       const exists = prev.includes(toolId);
       const next = exists ? prev.filter((id) => id !== toolId) : [...prev, toolId];
-      writeStoredToolIds(PINNED_TOOLS_KEY, next);
+      writePinnedTools(next);
       return next;
     });
   }

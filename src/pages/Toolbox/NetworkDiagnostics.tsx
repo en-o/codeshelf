@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { showToast } from "@/components/ui";
 import { confirmDialog } from "@/components/common/useConfirm";
 import { errMsg } from "@/utils/errMsg";
+import { ToolSwitcher } from "./ToolSwitcher";
 import type {
   DiagnosticItem,
   EgressResult,
@@ -592,7 +593,9 @@ export function NetworkDiagnostics({ onBack }: Props) {
           <ChevronLeft size={18} />
         </button>
         <div className="flex-1 min-w-0">
-          <h2 className="text-base font-semibold text-gray-900">网络环境诊断</h2>
+          <ToolSwitcher currentId="netdiag">
+            <h2 className="text-base font-semibold text-gray-900 dark:text-white">网络环境诊断</h2>
+          </ToolSwitcher>
           <p className="text-xs text-gray-500">
             切换代理 / VPN 后，核对本机配置与外部实际看到的出口是否一致。检测均为只读。
           </p>
