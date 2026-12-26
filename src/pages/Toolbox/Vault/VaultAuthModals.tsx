@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Eye, EyeOff, KeyRound, Lock, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { Button, showToast } from "@/components/ui";
 import { errMsg } from "@/utils/errMsg";
@@ -45,6 +45,14 @@ export function MasterPasswordModal({
   const [autoLockSecs, setAutoLockSecs] = useState(status.autoLockSecs);
   const [clipClearSecs, setClipClearSecs] = useState(status.clipboardClearSecs);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -271,6 +279,14 @@ export function CustomPasswordPrompt({
   const [pw, setPw] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onCancel]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

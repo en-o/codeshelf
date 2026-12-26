@@ -1,31 +1,41 @@
-import { lazy, Suspense, useState, useEffect } from "react";
-import {
-  Search,
-  Activity,
-  Download,
-  Server,
-  Terminal,
-  Radio,
-  Keyboard,
-  ClipboardList,
-  Box,
-  Network,
-  FileText,
-  Send,
-  Globe,
-  Wifi,
-  Shield,
-} from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Clock, Radio, Search, Star, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useUiStore } from "@/stores/uiStore";
 import { MacWindowControls } from "@/components/layout/MacWindowControls";
 import { ToolPanelHeader } from "./ToolPanelHeader";
+import { TOOL_CATALOG } from "./toolCatalog";
 import type { ToolType } from "@/types/toolbox";
 
 export { ToolPanelHeader };
 
-// 13 个工具箱子页面全部按需懒加载，避免冷启一次性打包/解析 530KB+ 代码（含 qrcode 等重依赖）
+const PINNED_TOOLS_KEY = "codeshelf.toolbox.pinnedTools";
+const RECENT_TOOLS_KEY = "codeshelf.toolbox.recentTools";
+const MAX_RECENT_TOOLS = 4;
+const VALID_TOOL_IDS = new Set<string>(TOOL_CATALOG.map((t) => t.id));
+
+function readStoredToolIds(key: string): ToolType[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id): id is ToolType => typeof id === "string" && VALID_TOOL_IDS.has(id));
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredToolIds(key: string, ids: ToolType[]) {
+  try {
+    localStorage.setItem(key, JSON.stringify(ids));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+// 14 个工具箱子页面全部按需懒加载，避免冷启一次性打包/解析 530KB+ 代码（含 qrcode 等重依赖）
 const FileDownloader = lazy(() => import("./FileDownloader").then((m) => ({ default: m.FileDownloader })));
 const NetworkDiagnostics = lazy(() => import("./NetworkDiagnostics").then((m) => ({ default: m.NetworkDiagnostics })));
 const LocalService = lazy(() => import("./LocalService").then((m) => ({ default: m.LocalService })));
@@ -41,113 +51,6 @@ const ResumeGenerator = lazy(() => import("./ResumeGenerator").then((m) => ({ de
 const PairDrop = lazy(() => import("./PairDrop").then((m) => ({ default: m.PairDrop })));
 const VaultTool = lazy(() => import("./Vault").then((m) => ({ default: m.VaultTool })));
 
-const tools = [
-  {
-    id: "monitor" as ToolType,
-    name: "系统监控",
-    description: "端口扫描、本地端口占用查看、进程管理和系统资源监控",
-    icon: Activity,
-    color: "bg-blue-500",
-  },
-  {
-    id: "downloader" as ToolType,
-    name: "文件下载",
-    description: "下载远程文件，支持断点续传、重试机制和下载队列管理",
-    icon: Download,
-    color: "bg-green-500",
-  },
-  {
-    id: "server" as ToolType,
-    name: "本地服务",
-    description: "统一管理 Web 静态服务和端口转发，支持 CORS、gzip 和多代理规则",
-    icon: Server,
-    color: "bg-orange-500",
-  },
-  {
-    id: "docker" as ToolType,
-    name: "Docker 镜像",
-    description: "发现和编辑 Dockerfile，生成模板，构建、运行、推送和删除镜像",
-    icon: Box,
-    color: "bg-sky-500",
-  },
-  {
-    id: "claude" as ToolType,
-    name: "Claude Code",
-    description: "管理 Claude Code 配置文件，检查安装状态，编辑全局设置",
-    icon: Terminal,
-    color: "bg-purple-500",
-  },
-  {
-    id: "netcat" as ToolType,
-    name: "Netcat",
-    description: "TCP/UDP 协议测试工具，支持客户端和服务器模式，用于调试物联网设备",
-    icon: Radio,
-    color: "bg-cyan-500",
-    beta: true,
-  },
-  {
-    id: "netdiag" as ToolType,
-    name: "网络环境诊断",
-    description: "排查本机网卡、路由、系统与环境变量代理、DNS，以及 GitHub/npm/Crates 等开发服务的连通性",
-    icon: Wifi,
-    color: "bg-teal-500",
-    beta: true,
-  },
-  {
-    id: "shortcuts" as ToolType,
-    name: "快捷键备忘",
-    description: "预置 Mac/Windows 常用快捷键，支持自定义编辑、搜索、导入导出",
-    icon: Keyboard,
-    color: "bg-amber-500",
-  },
-  {
-    id: "clipboard" as ToolType,
-    name: "剪贴板历史",
-    description: "自动记录复制内容，支持搜索、置顶、持久化存储，快捷键快速呼出",
-    icon: ClipboardList,
-    color: "bg-teal-500",
-  },
-  {
-    id: "resume" as ToolType,
-    name: "简历生成",
-    description: "基于 LangChain Deep Agents 分析项目代码，生成项目背景知识和 STAR 简历经历",
-    icon: FileText,
-    color: "bg-indigo-500",
-    beta: true,
-  },
-  {
-    id: "sshTunnel" as ToolType,
-    name: "SSH 隧道",
-    description: "通过 SSH 将远程内网端口映射到本地，例如远程 Redis/MySQL/管理面板",
-    icon: Network,
-    color: "bg-emerald-500",
-    beta: true,
-  },
-  {
-    id: "reverseTunnel" as ToolType,
-    name: "内网穿透",
-    description: "通过 SSH 反向隧道把本地服务映射到你的 VPS 公网端口，用于 webhook 等外网回调调试",
-    icon: Globe,
-    color: "bg-orange-500",
-    beta: true,
-  },
-  {
-    id: "pairdrop" as ToolType,
-    name: "跨设备传输",
-    description: "局域网内一对一收发文字和文件，浏览器扫码即用，所有数据内存中转",
-    icon: Send,
-    color: "bg-pink-500",
-    beta: true,
-  },
-  {
-    id: "vault" as ToolType,
-    name: "导航与密码本",
-    description: "本地管理常用链接、访问账密与隐私备注，支持全局主密码与单条独立二次密码加密",
-    icon: Shield,
-    color: "bg-indigo-600",
-  },
-];
-
 export function ToolboxPage() {
   const sidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
   const setSidebarCollapsed = useSettingsStore((s) => s.setSidebarCollapsed);
@@ -155,6 +58,7 @@ export function ToolboxPage() {
     toolboxDockerProjectName,
     toolboxDockerProjectPath,
     toolboxNavigateTarget,
+    toolboxHomeSignal,
     clearToolboxDockerProject,
     clearToolboxNavigateTarget,
   } = useUiStore(
@@ -162,27 +66,79 @@ export function ToolboxPage() {
       toolboxDockerProjectName: s.toolboxDockerProjectName,
       toolboxDockerProjectPath: s.toolboxDockerProjectPath,
       toolboxNavigateTarget: s.toolboxNavigateTarget,
+      toolboxHomeSignal: s.toolboxHomeSignal,
       clearToolboxDockerProject: s.clearToolboxDockerProject,
       clearToolboxNavigateTarget: s.clearToolboxNavigateTarget,
     }))
   );
   const [activeTool, setActiveTool] = useState<ToolType | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [pinnedIds, setPinnedIds] = useState<ToolType[]>(() => readStoredToolIds(PINNED_TOOLS_KEY));
+  const [recentIds, setRecentIds] = useState<ToolType[]>(() => readStoredToolIds(RECENT_TOOLS_KEY));
+  const lastHomeSignalRef = useRef(toolboxHomeSignal);
 
-  // 响应外部导航请求（如全局快捷键）
+  function openTool(toolId: ToolType) {
+    setActiveTool(toolId);
+    setRecentIds((prev) => {
+      const next = [toolId, ...prev.filter((id) => id !== toolId)].slice(0, MAX_RECENT_TOOLS);
+      writeStoredToolIds(RECENT_TOOLS_KEY, next);
+      return next;
+    });
+  }
+
+  function togglePin(toolId: ToolType, e: React.MouseEvent) {
+    e.stopPropagation();
+    setPinnedIds((prev) => {
+      const exists = prev.includes(toolId);
+      const next = exists ? prev.filter((id) => id !== toolId) : [...prev, toolId];
+      writeStoredToolIds(PINNED_TOOLS_KEY, next);
+      return next;
+    });
+  }
+
+  // 响应外部导航请求（如全局快捷键、命令面板）
   useEffect(() => {
     if (toolboxNavigateTarget) {
-      setActiveTool(toolboxNavigateTarget);
+      openTool(toolboxNavigateTarget);
       clearToolboxNavigateTarget();
     }
   }, [toolboxNavigateTarget]);
 
-  // 过滤工具
-  const filteredTools = tools.filter(
-    (tool) =>
-      tool.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      tool.description.toLowerCase().includes(searchQuery.toLowerCase())
+  // 再次点击侧边栏「🧰 工具」时回到工具箱首页
+  useEffect(() => {
+    if (toolboxHomeSignal !== lastHomeSignalRef.current) {
+      lastHomeSignalRef.current = toolboxHomeSignal;
+      setActiveTool(null);
+    }
+  }, [toolboxHomeSignal]);
+
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+
+  const recentTools = useMemo(
+    () =>
+      recentIds
+        .map((id) => TOOL_CATALOG.find((t) => t.id === id))
+        .filter((t): t is (typeof TOOL_CATALOG)[number] => Boolean(t)),
+    [recentIds]
   );
+
+  // 过滤并按收藏置顶排序
+  const filteredTools = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const matched = TOOL_CATALOG.filter(
+      (tool) =>
+        !q ||
+        tool.name.toLowerCase().includes(q) ||
+        tool.description.toLowerCase().includes(q) ||
+        tool.keywords.toLowerCase().includes(q)
+    );
+    return [...matched].sort((a, b) => {
+      const aPinned = pinnedSet.has(a.id);
+      const bPinned = pinnedSet.has(b.id);
+      if (aPinned !== bPinned) return aPinned ? -1 : 1;
+      return 0;
+    });
+  }, [searchQuery, pinnedSet]);
 
   // 渲染工具详情页
   const renderToolPanel = () => {
@@ -258,10 +214,7 @@ export function ToolboxPage() {
           ☰
         </span>
 
-        <div
-          className="flex items-center gap-2 mr-4"
-          data-tauri-drag-region
-        >
+        <div className="flex items-center gap-2 mr-4" data-tauri-drag-region>
           <span className="text-lg font-semibold ml-2">🧰 工具箱</span>
         </div>
 
@@ -270,13 +223,30 @@ export function ToolboxPage() {
           <div className="re-search-box">
             <input
               type="text"
-              placeholder="搜索工具..."
+              placeholder="搜索工具（支持名称或关键词）…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setSearchQuery("");
+                } else if (e.key === "Enter" && filteredTools.length === 1) {
+                  openTool(filteredTools[0].id);
+                }
+              }}
             />
-            <button>
-              <Search size={16} />
-            </button>
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                title="清空搜索"
+              >
+                <X size={15} />
+              </button>
+            ) : (
+              <button type="button" tabIndex={-1}>
+                <Search size={16} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -287,28 +257,83 @@ export function ToolboxPage() {
       </header>
 
       {/* 主内容区域 */}
-      <div className="flex-1 p-6">
+      <div className="flex-1 p-6 space-y-5">
+        {/* 最近使用快捷条 */}
+        {!searchQuery.trim() && recentTools.length > 0 && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-gray-400 dark:text-gray-500 mr-1">
+              <Clock size={12} />
+              最近使用
+            </span>
+            {recentTools.map((tool) => {
+              const Icon = tool.icon;
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  onClick={() => openTool(tool.id)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-blue-400 dark:hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                >
+                  <span className={`${tool.color} w-4 h-4 rounded-full flex items-center justify-center text-white`}>
+                    <Icon size={10} />
+                  </span>
+                  {tool.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {filteredTools.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-gray-400">
             <Search size={48} className="mb-4 opacity-50" />
             <p className="text-lg font-medium mb-2 text-gray-700 dark:text-gray-300">
               未找到匹配的工具
             </p>
-            <p className="text-sm">尝试使用其他关键词搜索</p>
+            <p className="text-sm mb-3">尝试使用其他关键词搜索</p>
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              className="re-btn text-xs"
+            >
+              清空搜索
+            </button>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredTools.map((tool) => {
               const Icon = tool.icon;
+              const isPinned = pinnedSet.has(tool.id);
               return (
-                <button
+                <div
                   key={tool.id}
-                  onClick={() => setActiveTool(tool.id)}
-                  className="re-card p-5 text-left hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 group"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openTool(tool.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      openTool(tool.id);
+                    }
+                  }}
+                  className="re-card relative p-5 text-left hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 group cursor-pointer"
                 >
-                  <div className="flex items-start gap-4">
+                  <button
+                    type="button"
+                    onClick={(e) => togglePin(tool.id, e)}
+                    title={isPinned ? "取消置顶" : "置顶常用工具"}
+                    className={`absolute top-3 right-3 p-1 rounded-md transition-opacity ${
+                      isPinned
+                        ? "text-amber-400 opacity-100 hover:bg-amber-50 dark:hover:bg-amber-900/20"
+                        : "text-gray-300 dark:text-gray-600 opacity-0 group-hover:opacity-100 hover:text-amber-400 hover:bg-gray-100 dark:hover:bg-gray-800"
+                    }`}
+                  >
+                    <Star size={14} fill={isPinned ? "currentColor" : "none"} />
+                  </button>
+
+                  <div className="flex items-start gap-4 pr-5">
                     <div
-                      className={`${tool.color} w-12 h-12 rounded-xl flex items-center justify-center text-white shadow-lg group-hover:scale-110 transition-transform`}
+                      className={`${tool.color} w-12 h-12 rounded-xl flex items-center justify-center text-white shadow-lg group-hover:scale-110 transition-transform shrink-0`}
                     >
                       <Icon size={24} />
                     </div>
@@ -326,7 +351,7 @@ export function ToolboxPage() {
                       </p>
                     </div>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

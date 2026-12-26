@@ -4,6 +4,9 @@ import {
   FolderGit2,
   ChevronDown,
   ChevronRight,
+  Search,
+  Sun,
+  Moon,
 } from "lucide-react";
 import { type PageType, useUiStore } from "@/stores/uiStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -11,6 +14,7 @@ import { useProjectsStore } from "@/stores/projectsStore";
 import { AnimatedLogo } from "@/components/ui/AnimatedLogo";
 import { NotificationPanel } from "@/components/ui/NotificationPanel";
 import { getDashboardStats } from "@/services/stats";
+import { IS_MAC } from "@/utils/platform";
 import type { Project } from "@/types";
 
 interface SidebarProps {
@@ -42,9 +46,13 @@ const navTree: NavNode[] = [
 
 export function Sidebar({ currentPage, onPageChange }: SidebarProps) {
   const sidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
+  const theme = useSettingsStore((s) => s.theme);
+  const setTheme = useSettingsStore((s) => s.setTheme);
   const projects = useProjectsStore((s) => s.projects);
   const setSelectedProjectId = useProjectsStore((s) => s.setSelectedProjectId);
   const setCurrentPage = useUiStore((s) => s.setCurrentPage);
+  const setShowCommandPalette = useUiStore((s) => s.setShowCommandPalette);
+  const requestToolboxHome = useUiStore((s) => s.requestToolboxHome);
   const [showLogoPopup, setShowLogoPopup] = useState(false);
   const [recentProjects, setRecentProjects] = useState<Project[]>([]);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(() => {
@@ -185,6 +193,28 @@ export function Sidebar({ currentPage, onPageChange }: SidebarProps) {
         )}
       </div>
 
+      {/* 全局快速跳转入口（Cmd/Ctrl + K） */}
+      <div className={sidebarCollapsed ? "px-1.5 pt-2 pb-1" : "px-3 pt-2 pb-1"}>
+        <button
+          type="button"
+          onClick={() => setShowCommandPalette(true)}
+          title={`快速跳转项目、工具或操作 (${IS_MAC ? "⌘K" : "Ctrl+K"})`}
+          className={`w-full flex items-center rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-800/70 text-gray-500 dark:text-gray-400 hover:border-blue-400 dark:hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors ${
+            sidebarCollapsed ? "justify-center p-1.5" : "justify-between px-2.5 py-1.5 text-xs"
+          }`}
+        >
+          <span className="flex items-center gap-1.5 truncate">
+            <Search size={13} className="shrink-0" />
+            {!sidebarCollapsed && <span>快速跳转…</span>}
+          </span>
+          {!sidebarCollapsed && (
+            <kbd className="px-1 py-0.5 text-[10px] font-mono rounded bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-400">
+              {IS_MAC ? "⌘K" : "Ctrl K"}
+            </kbd>
+          )}
+        </button>
+      </div>
+
       <nav className="re-menu">
         {navTree.map((node) => {
           if (node.kind === "leaf") {
@@ -192,7 +222,13 @@ export function Sidebar({ currentPage, onPageChange }: SidebarProps) {
             return (
               <button
                 key={node.id}
-                onClick={() => onPageChange(node.id)}
+                onClick={() => {
+                  if (node.id === "toolbox" && currentPage === "toolbox") {
+                    requestToolboxHome();
+                  } else {
+                    onPageChange(node.id);
+                  }
+                }}
                 className={isActive ? "active" : ""}
               >
                 <span className="truncate">{node.label}</span>
@@ -273,9 +309,17 @@ export function Sidebar({ currentPage, onPageChange }: SidebarProps) {
         </div>
       )}
 
-      {/* 通知面板 - 与主页脚 re-footer 高度对齐 */}
-      <div className="mt-auto px-3 py-[5px] border-t border-gray-200 dark:border-gray-700 flex items-center justify-center">
+      {/* 通知面板 + 一键切换明暗主题 - 与主页脚 re-footer 高度对齐 */}
+      <div className="mt-auto px-3 py-[5px] border-t border-gray-200 dark:border-gray-700 flex items-center justify-center gap-1.5">
         <NotificationPanel />
+        <button
+          type="button"
+          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+          title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+          className="p-1.5 rounded-md text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+        >
+          {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+        </button>
       </div>
 
       {/* 动画关键帧 */}

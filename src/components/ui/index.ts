@@ -16,3 +16,4 @@ export { ClipboardQuickAccess } from "./ClipboardQuickAccess";
 export { ContextMenu } from "./ContextMenu";
 export type { ContextMenuItem } from "./ContextMenu";
 export { AppContextMenu } from "./AppContextMenu";
+export { CommandPalette } from "./CommandPalette";

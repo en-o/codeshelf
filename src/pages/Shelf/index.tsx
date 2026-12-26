@@ -3,7 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { ProjectCard, ScanResultDialog, ProjectDetailPanel, AddProjectDialog, AddCategoryDialog, CategorySelector, LabelSelector } from "@/components/project";
 import { FloatingCategoryBall, showToast } from "@/components/ui";
 import { confirmDialog } from "@/components/common/useConfirm";
-import { MoreVertical, Plus, CheckSquare, Square, Trash2, Tag, Bookmark, ChevronLeft, ChevronRight } from "lucide-react";
+import { MoreVertical, Plus, CheckSquare, Square, Trash2, Tag, Bookmark, ChevronLeft, ChevronRight, X, RotateCcw } from "lucide-react";
 import { useProjectsStore } from "@/stores/projectsStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -524,6 +524,55 @@ export function ShelfPage() {
     });
   }, [projects, searchQuery, activeCat, onlyStarred, onlyModified, gitStatusMap, gitErrorIds, selectedLabelFilters]);
 
+  const hasActiveFilters = Boolean(
+    searchQuery.trim() ||
+    activeCat !== "全部" ||
+    onlyStarred ||
+    onlyModified ||
+    selectedLabelFilters.length > 0
+  );
+
+  function resetAllFilters() {
+    setSearchQuery("");
+    setSelectedTags([]);
+    setOnlyStarred(false);
+    setOnlyModified(false);
+    setSelectedLabelFilters([]);
+  }
+
+  // 按 `/` 聚焦搜索框；批量模式下按 `Esc` 快速退出批量模式
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable;
+
+      if (e.key === "Escape" && batchMode && !inEditable) {
+        setBatchMode(false);
+        setSelectedIds(new Set());
+        return;
+      }
+      if (
+        e.key === "/" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !inEditable &&
+        !selectedProject &&
+        !showAddProjectDialog &&
+        !showAddCategoryDialog
+      ) {
+        e.preventDefault();
+        document.getElementById("searchInput")?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [batchMode, selectedProject, showAddProjectDialog, showAddCategoryDialog]);
+
   return (
     <div className="flex flex-col min-h-full">
       {/* Header with Drag Region and Window Controls integrated */}
@@ -544,11 +593,27 @@ export function ShelfPage() {
           <div className="re-search-box">
             <input
               id="searchInput"
-              placeholder="搜索项目名称或路径…"
+              placeholder="搜索项目名称或路径…（按 / 聚焦）"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setSearchQuery("");
+                  (e.currentTarget as HTMLInputElement).blur();
+                }
+              }}
             />
-            <button>🔍</button>
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                title="清空搜索"
+              >
+                <X size={15} />
+              </button>
+            ) : (
+              <button type="button" tabIndex={-1}>🔍</button>
+            )}
           </div>
         </div>
 
@@ -644,6 +709,17 @@ export function ShelfPage() {
             <ChevronRight size={14} />
           </button>
         )}
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={resetAllFilters}
+            className="ml-auto flex-shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
+            title="重置搜索、分类、收藏与标签筛选"
+          >
+            <RotateCcw size={12} />
+            重置筛选 ({sortedProjects.length}/{projects.length})
+          </button>
+        )}
       </div>
 
       {/* Batch Action Bar */}
@@ -712,9 +788,23 @@ export function ShelfPage() {
           </div>
         ) : sortedProjects.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-gray-400">
-            <span className="text-6xl mb-4 opacity-50">📂</span>
-            <p className="text-lg font-medium mb-2 text-gray-700">还没有项目</p>
-            <p className="text-sm">点击"+ 项目"开始使用</p>
+            <span className="text-6xl mb-4 opacity-50">{hasActiveFilters ? "🔍" : "📂"}</span>
+            <p className="text-lg font-medium mb-2 text-gray-700 dark:text-gray-300">
+              {hasActiveFilters ? "没有匹配的项目" : "还没有项目"}
+            </p>
+            <p className="text-sm mb-4">
+              {hasActiveFilters ? "当前筛选条件或搜索词未命中任何项目" : "点击\"+ 项目\"开始使用"}
+            </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="re-btn inline-flex items-center gap-1.5 text-sm"
+              >
+                <RotateCcw size={14} />
+                重置全部筛选
+              </button>
+            )}
           </div>
         ) : (
           <div className="re-shelf">

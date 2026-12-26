@@ -30,6 +30,13 @@ interface UiState {
   showClipboardQuickAccess: boolean;
   toggleClipboardQuickAccess: () => void;
 
+  showCommandPalette: boolean;
+  setShowCommandPalette: (v: boolean) => void;
+  toggleCommandPalette: () => void;
+
+  toolboxHomeSignal: number;
+  requestToolboxHome: () => void;
+
   popupAutoHideWindow: boolean;
   setPopupAutoHideWindow: (v: boolean) => void;
 
@@ -78,6 +85,18 @@ export const useUiStore = create<UiState>()((set) => ({
   toggleClipboardQuickAccess: () =>
     set((state) => ({
       showClipboardQuickAccess: !state.showClipboardQuickAccess,
+    })),
+
+  showCommandPalette: false,
+  setShowCommandPalette: (showCommandPalette) => set({ showCommandPalette }),
+  toggleCommandPalette: () =>
+    set((state) => ({ showCommandPalette: !state.showCommandPalette })),
+
+  toolboxHomeSignal: 0,
+  requestToolboxHome: () =>
+    set((state) => ({
+      currentPage: "toolbox",
+      toolboxHomeSignal: state.toolboxHomeSignal + 1,
     })),
 
   popupAutoHideWindow: false,

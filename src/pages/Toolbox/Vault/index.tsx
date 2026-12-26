@@ -19,6 +19,8 @@ import {
   ShieldCheck,
   Star,
   Trash2,
+  User,
+  X,
 } from "lucide-react";
 import { Button, showToast } from "@/components/ui";
 import { LoadingSpinner } from "@/components/common";
@@ -153,6 +155,18 @@ export function VaultTool({ onBack }: VaultToolProps) {
     const set = new Set<string>([DEFAULT_SSH_GROUP]);
     for (const e of entries) set.add(e.group || DEFAULT_SSH_GROUP);
     return Array.from(set);
+  }, [entries]);
+
+  const tabCounts = useMemo(() => {
+    let bookmark = 0;
+    let secret = 0;
+    let favorite = 0;
+    for (const e of entries) {
+      if (e.kind === "bookmark") bookmark += 1;
+      if (e.kind === "secret" || e.hasSecret) secret += 1;
+      if (e.isFavorite) favorite += 1;
+    }
+    return { all: entries.length, bookmark, secret, favorite };
   }, [entries]);
 
   const filteredEntries = useMemo(() => {
@@ -356,6 +370,15 @@ export function VaultTool({ onBack }: VaultToolProps) {
     }
   }
 
+  async function handleCopyUrl(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("success", "已复制链接");
+    } catch (err) {
+      showToast("error", "复制链接失败", errMsg(err));
+    }
+  }
+
   async function handleOpenUrl(rawUrl: string) {
     const trimmed = rawUrl.trim();
     if (!trimmed) return;
@@ -459,9 +482,22 @@ export function VaultTool({ onBack }: VaultToolProps) {
             {/* 锁定状态胶囊 */}
             {status.hasMasterPassword ? (
               status.unlocked ? (
-                <Button onClick={handleLock} variant="secondary" size="sm" title="立即清空内存密钥并锁定">
+                <Button
+                  onClick={handleLock}
+                  variant="secondary"
+                  size="sm"
+                  title={
+                    status.unlockedRemainingSecs && status.unlockedRemainingSecs > 0
+                      ? `约 ${Math.ceil(status.unlockedRemainingSecs / 60)} 分钟后自动上锁，点击立即锁定`
+                      : "立即清空内存密钥并锁定"
+                  }
+                >
                   <LockOpen size={15} className="mr-1.5 text-emerald-500" />
-                  已解锁 · 锁定
+                  已解锁
+                  {status.unlockedRemainingSecs && status.unlockedRemainingSecs > 0
+                    ? ` (${Math.ceil(status.unlockedRemainingSecs / 60)}m)`
+                    : ""}
+                  {" · 锁定"}
                 </Button>
               ) : (
                 <Button onClick={() => setAuthModal("unlock")} variant="secondary" size="sm">
@@ -543,23 +579,32 @@ export function VaultTool({ onBack }: VaultToolProps) {
             <div className="inline-flex rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-1 text-xs">
               {(
                 [
-                  { id: "all", label: "全部" },
-                  { id: "bookmark", label: "本地导航" },
-                  { id: "secret", label: "密码本" },
-                  { id: "favorite", label: "收藏" },
+                  { id: "all", label: "全部", count: tabCounts.all },
+                  { id: "bookmark", label: "本地导航", count: tabCounts.bookmark },
+                  { id: "secret", label: "密码本", count: tabCounts.secret },
+                  { id: "favorite", label: "收藏", count: tabCounts.favorite },
                 ] as const
               ).map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                  className={`px-3 py-1.5 rounded-md font-medium transition-colors inline-flex items-center gap-1.5 ${
                     tab === item.id
                       ? "bg-blue-500 text-white"
                       : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
                   }`}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  <span
+                    className={`text-[10px] px-1 rounded ${
+                      tab === item.id
+                        ? "bg-white/20 text-white"
+                        : "bg-gray-100 dark:bg-gray-800 text-gray-400"
+                    }`}
+                  >
+                    {item.count}
+                  </span>
                 </button>
               ))}
             </div>
@@ -572,9 +617,22 @@ export function VaultTool({ onBack }: VaultToolProps) {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && search) setSearch("");
+                }}
                 placeholder="搜索标题 / URL / 分组 / 标签 / 普通备注…"
-                className="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 pl-8 pr-3 py-1.5 text-sm"
+                className="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 pl-8 pr-8 py-1.5 text-sm"
               />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  title="清空搜索"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
           </div>
 
@@ -758,25 +816,38 @@ export function VaultTool({ onBack }: VaultToolProps) {
                                         </span>
                                       )}
                                       {item.tags.map((tag) => (
-                                        <span
+                                        <button
                                           key={tag}
-                                          className="px-1.5 py-0.5 rounded text-[10px] bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400"
+                                          type="button"
+                                          onClick={() => setSearch(tag)}
+                                          title={`按标签「${tag}」筛选`}
+                                          className="px-1.5 py-0.5 rounded text-[10px] bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-900/30 dark:hover:text-blue-400 transition-colors"
                                         >
-                                          {tag}
-                                        </span>
+                                          #{tag}
+                                        </button>
                                       ))}
                                     </div>
 
                                     {item.url && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenUrl(item.url!)}
-                                        className="mt-1 inline-flex items-center gap-1 text-xs font-mono text-blue-600 dark:text-blue-400 hover:underline max-w-full truncate"
-                                        title={`在浏览器中打开 ${item.url}`}
-                                      >
-                                        <span className="truncate">{item.url}</span>
-                                        <ExternalLink size={11} className="shrink-0" />
-                                      </button>
+                                      <div className="mt-1 flex items-center gap-1.5 max-w-full">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenUrl(item.url!)}
+                                          className="inline-flex items-center gap-1 text-xs font-mono text-blue-600 dark:text-blue-400 hover:underline min-w-0 truncate"
+                                          title={`在浏览器中打开 ${item.url}`}
+                                        >
+                                          <span className="truncate">{item.url}</span>
+                                          <ExternalLink size={11} className="shrink-0" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCopyUrl(item.url!)}
+                                          className="p-0.5 rounded text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 shrink-0"
+                                          title="复制链接"
+                                        >
+                                          <Copy size={11} />
+                                        </button>
+                                      </div>
                                     )}
 
                                     {item.note && (
@@ -811,6 +882,14 @@ export function VaultTool({ onBack }: VaultToolProps) {
                                         <Eye size={13} className="mr-1" />
                                         查看密文
                                       </Button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleQuickCopy(item, "username")}
+                                        className="p-1.5 rounded-md text-gray-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
+                                        title="安全复制账号（跳过剪贴板历史）"
+                                      >
+                                        <User size={15} />
+                                      </button>
                                       <button
                                         type="button"
                                         onClick={() => handleQuickCopy(item, "password")}

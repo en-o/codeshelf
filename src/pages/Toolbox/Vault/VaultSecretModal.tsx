@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy, Eye, EyeOff, KeyRound, Lock, Pencil, ShieldCheck, X } from "lucide-react";
 import { Button, showToast } from "@/components/ui";
 import { errMsg } from "@/utils/errMsg";
@@ -25,6 +25,14 @@ export function VaultSecretModal({
 }: VaultSecretModalProps) {
   const [revealedKeys, setRevealedKeys] = useState<Set<string>>(() => new Set());
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
 
   function toggleReveal(key: string) {
     setRevealedKeys((prev) => {

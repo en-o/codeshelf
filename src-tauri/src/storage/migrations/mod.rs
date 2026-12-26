@@ -12,7 +12,7 @@ use crate::error::AppResult;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::storage::db::{get_schema_version, pool, set_schema_version};
+use crate::storage::db::{get_schema_version, pool, set_schema_version, set_schema_version_on};
 
 mod v1_from_json;
 
@@ -30,36 +30,92 @@ pub async fn run_migrations(data_dir: &Path) -> AppResult<()> {
         set_schema_version(1).await?;
         log::info!("v1 迁移完成，schema_version=1");
     }
-    if current < 2 {
-        log::info!("数据库 schema_version={}，开始执行 v2 迁移（剪贴板哈希索引）", current);
-        run_v2().await?;
-        set_schema_version(2).await?;
-        log::info!("v2 迁移完成，schema_version=2");
+
+    let current = get_schema_version().await?;
+    apply_post_v1_migrations(pool(), current).await
+}
+
+/// v1 之后的增量迁移与结构自愈。
+///
+/// **历史版本号保留说明（禁止复用 2 / 3 / 4 / 5）**：
+/// - `2 / 3 / 4` 已被早期已发版本占用（run profiles / dev scenes / 镜像中心，
+///   代码后来被裁掉，但老用户本地 `schema_version` 表中已经写着 `4`）；
+/// - `5` 已被预览版 `0.1.49-1` 占用（`chat_sessions.engine`）。
+///
+/// 因此后续新增迁移必须从 `6` 开始递增；同时结合结构探测做幂等自愈，
+/// 确保无论用户从哪个历史/预览版本升级，必需的列和表都一定就绪。
+async fn apply_post_v1_migrations(db: &sqlx::SqlitePool, current: u32) -> AppResult<()> {
+    let need_v6 = current < 6 || !has_column(db, "clipboard_entries", "content_hash").await?;
+    if need_v6 {
+        log::info!(
+            "数据库 schema_version={}，开始执行 v6 迁移（剪贴板哈希索引）",
+            current
+        );
+        ensure_clipboard_content_hash(db).await?;
+        if current < 6 {
+            set_schema_version_on(db, 6).await?;
+        }
+        log::info!("v6 迁移完成，schema_version>=6");
     }
-    if current < 3 {
-        log::info!("数据库 schema_version={}，开始执行 v3 迁移（本地导航与密码本）", current);
-        run_v3().await?;
-        set_schema_version(3).await?;
-        log::info!("v3 迁移完成，schema_version=3");
-    } else {
+
+    let need_v7 = current < 7
+        || !has_table(db, "vault_meta").await?
+        || !has_table(db, "vault_entries").await?;
+    if need_v7 {
+        log::info!(
+            "数据库 schema_version={}，开始执行 v7 迁移（本地导航与密码本）",
+            current
+        );
+        ensure_vault_tables(db).await?;
+        if current < 7 {
+            set_schema_version_on(db, 7).await?;
+        }
+        log::info!("v7 迁移完成，schema_version>=7");
+    }
+
+    if !need_v6 && !need_v7 {
         log::debug!("数据库 schema_version={}，无迁移待执行", current);
     }
 
     Ok(())
 }
 
-/// v2 迁移：为 `clipboard_entries` 补充确定性 `content_hash` 列与索引，
+async fn has_column(db: &sqlx::SqlitePool, table: &str, column: &str) -> AppResult<bool> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM pragma_table_info(?) WHERE name = ? LIMIT 1")
+            .bind(table)
+            .bind(column)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| {
+                crate::error::AppError::from(format!("检查表列 {}.{} 失败: {}", table, column, e))
+            })?;
+    Ok(row.is_some())
+}
+
+async fn has_table(db: &sqlx::SqlitePool, table: &str) -> AppResult<bool> {
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+    )
+    .bind(table)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| crate::error::AppError::from(format!("检查数据表 {} 失败: {}", table, e)))?;
+    Ok(row.is_some())
+}
+
+/// v6 迁移：为 `clipboard_entries` 补充确定性 `content_hash` 列与索引，
 /// 彻底消除每次复制触发的全表大文本扫描。
-async fn run_v2() -> AppResult<()> {
+async fn ensure_clipboard_content_hash(db: &sqlx::SqlitePool) -> AppResult<()> {
     // 幂等添加列（若列已存在则忽略 duplicate column 错误）
     if let Err(e) = sqlx::query("ALTER TABLE clipboard_entries ADD COLUMN content_hash INTEGER")
-        .execute(pool())
+        .execute(db)
         .await
     {
-        let msg = e.to_string();
+        let msg = e.to_string().to_lowercase();
         if !msg.contains("duplicate column") {
             return Err(crate::error::AppError::from(format!(
-                "v2 迁移添加 content_hash 列失败: {}",
+                "v6 迁移添加 content_hash 列失败: {}",
                 e
             )));
         }
@@ -68,15 +124,15 @@ async fn run_v2() -> AppResult<()> {
     // 回填已有记录的哈希（单事务批量更新）
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT id, content FROM clipboard_entries WHERE content_hash IS NULL")
-            .fetch_all(pool())
+            .fetch_all(db)
             .await
-            .map_err(|e| crate::error::AppError::from(format!("v2 读取剪贴板回填失败: {}", e)))?;
+            .map_err(|e| crate::error::AppError::from(format!("v6 读取剪贴板回填失败: {}", e)))?;
 
     if !rows.is_empty() {
-        let mut tx = pool()
+        let mut tx = db
             .begin()
             .await
-            .map_err(|e| crate::error::AppError::from(format!("v2 开启事务失败: {}", e)))?;
+            .map_err(|e| crate::error::AppError::from(format!("v6 开启事务失败: {}", e)))?;
         for (id, content) in rows {
             let h = crate::commands::toolbox::clipboard::compute_content_hash_i64(&content);
             sqlx::query("UPDATE clipboard_entries SET content_hash = ? WHERE id = ?")
@@ -85,26 +141,26 @@ async fn run_v2() -> AppResult<()> {
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| {
-                    crate::error::AppError::from(format!("v2 回填剪贴板哈希失败: {}", e))
+                    crate::error::AppError::from(format!("v6 回填剪贴板哈希失败: {}", e))
                 })?;
         }
         tx.commit()
             .await
-            .map_err(|e| crate::error::AppError::from(format!("v2 提交事务失败: {}", e)))?;
+            .map_err(|e| crate::error::AppError::from(format!("v6 提交事务失败: {}", e)))?;
     }
 
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_clipboard_content_hash ON clipboard_entries(content_hash)",
     )
-    .execute(pool())
+    .execute(db)
     .await
-    .map_err(|e| crate::error::AppError::from(format!("v2 创建剪贴板哈希索引失败: {}", e)))?;
+    .map_err(|e| crate::error::AppError::from(format!("v6 创建剪贴板哈希索引失败: {}", e)))?;
 
     Ok(())
 }
 
-/// v3 迁移：新增本地导航与密码本（Vault）加密存储表。
-async fn run_v3() -> AppResult<()> {
+/// v7 迁移：新增本地导航与密码本（Vault）加密存储表。
+async fn ensure_vault_tables(db: &sqlx::SqlitePool) -> AppResult<()> {
     sqlx::raw_sql(
         r#"
         CREATE TABLE IF NOT EXISTS vault_meta (
@@ -136,9 +192,9 @@ async fn run_v3() -> AppResult<()> {
         CREATE INDEX IF NOT EXISTS idx_vault_entries_fav ON vault_entries(is_favorite, updated_at DESC);
         "#,
     )
-    .execute(pool())
+    .execute(db)
     .await
-    .map_err(|e| crate::error::AppError::from(format!("v3 迁移创建密码本表失败: {}", e)))?;
+    .map_err(|e| crate::error::AppError::from(format!("v7 迁移创建密码本表失败: {}", e)))?;
 
     Ok(())
 }
@@ -607,5 +663,69 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn post_v1_migrations_heal_legacy_v5_database_and_are_idempotent() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE schema_version (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );
+            "#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::raw_sql(V1_INITIAL_SQL).execute(&db).await.unwrap();
+
+        // 模拟老用户/预览版数据库：schema_version 已到 5，但没有 content_hash 和 vault 表
+        for v in 1..=5 {
+            set_schema_version_on(&db, v).await.unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO clipboard_entries (id, content, content_preview, timestamp, pinned, char_count)
+             VALUES ('c1', 'hello vault', 'hello vault', 1700000000000, 0, 11)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        assert!(!has_column(&db, "clipboard_entries", "content_hash").await.unwrap());
+        assert!(!has_table(&db, "vault_meta").await.unwrap());
+        assert!(!has_table(&db, "vault_entries").await.unwrap());
+
+        apply_post_v1_migrations(&db, 5).await.unwrap();
+
+        assert!(has_column(&db, "clipboard_entries", "content_hash").await.unwrap());
+        assert!(has_table(&db, "vault_meta").await.unwrap());
+        assert!(has_table(&db, "vault_entries").await.unwrap());
+
+        let (hash,): (Option<i64>,) =
+            sqlx::query_as("SELECT content_hash FROM clipboard_entries WHERE id = 'c1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            hash,
+            Some(crate::commands::toolbox::clipboard::compute_content_hash_i64("hello vault"))
+        );
+
+        let (max_ver,): (i64,) =
+            sqlx::query_as("SELECT MAX(version) FROM schema_version")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(max_ver, 7);
+
+        // 再次运行（幂等，不应报错）
+        apply_post_v1_migrations(&db, 7).await.unwrap();
     }
 }

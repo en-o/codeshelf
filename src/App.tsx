@@ -2,7 +2,7 @@ import { useEffect, useState, lazy, Suspense } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { MainLayout } from "@/components/layout";
-import { ToastContainer, UpdateNotification, ShortcutQuickLookup, ClipboardQuickAccess, AppContextMenu, showToast } from "@/components/ui";
+import { ToastContainer, UpdateNotification, ShortcutQuickLookup, ClipboardQuickAccess, AppContextMenu, CommandPalette, showToast } from "@/components/ui";
 import { ConfirmHost } from "@/components/common/useConfirm";
 import { StartupErrorScreen } from "@/components/common/StartupErrorScreen";
 import type { ExternalAddEvent, StartupStatus } from "@/bindings";
@@ -285,6 +285,7 @@ function AppContent() {
       <UpdateNotification />
       <ShortcutQuickLookup />
       <ClipboardQuickAccess />
+      <CommandPalette />
       <AppContextMenu />
       <ConfirmHost />
     </>

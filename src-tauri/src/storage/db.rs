@@ -88,14 +88,19 @@ pub async fn get_schema_version() -> AppResult<u32> {
     Ok(row.map(|(v,)| v as u32).unwrap_or(0))
 }
 
-/// 标记某个版本已应用。同版本号重复写入会被主键拦下，返回错误。
-pub async fn set_schema_version(version: u32) -> AppResult<()> {
+/// 标记某个版本已应用。使用 INSERT OR IGNORE 保证迁移中断重跑时可重入。
+pub async fn set_schema_version_on(db: &SqlitePool, version: u32) -> AppResult<()> {
     let now = chrono::Utc::now().to_rfc3339();
-    sqlx::query("INSERT INTO schema_version (version, applied_at) VALUES (?, ?)")
+    sqlx::query("INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?, ?)")
         .bind(version as i64)
         .bind(now)
-        .execute(pool())
+        .execute(db)
         .await
         .map_err(|e| crate::error::AppError::from(format!("写入 schema_version 失败: {}", e)))?;
     Ok(())
+}
+
+/// 标记某个版本已应用（写入全局连接池）。
+pub async fn set_schema_version(version: u32) -> AppResult<()> {
+    set_schema_version_on(pool(), version).await
 }
