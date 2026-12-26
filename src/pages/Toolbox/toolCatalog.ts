@@ -67,6 +67,7 @@ export const TOOL_CATALOG: ToolCatalogItem[] = [
     keywords: "claude code anthropic mcp config",
     icon: Terminal,
     color: "bg-purple-500",
+    beta: true,
   },
   {
     id: "netcat",
@@ -75,7 +76,6 @@ export const TOOL_CATALOG: ToolCatalogItem[] = [
     keywords: "nc netcat tcp udp socket 协议 物联网",
     icon: Radio,
     color: "bg-cyan-500",
-    beta: true,
   },
   {
     id: "netdiag",
@@ -84,7 +84,6 @@ export const TOOL_CATALOG: ToolCatalogItem[] = [
     keywords: "network dns proxy route ping 诊断 代理 连通",
     icon: Wifi,
     color: "bg-teal-500",
-    beta: true,
   },
   {
     id: "shortcuts",
@@ -109,7 +108,6 @@ export const TOOL_CATALOG: ToolCatalogItem[] = [
     keywords: "resume cv star ai 简历",
     icon: FileText,
     color: "bg-indigo-500",
-    beta: true,
   },
   {
     id: "sshTunnel",
@@ -118,7 +116,6 @@ export const TOOL_CATALOG: ToolCatalogItem[] = [
     keywords: "ssh tunnel forward redis mysql 隧道 转发",
     icon: Network,
     color: "bg-emerald-500",
-    beta: true,
   },
   {
     id: "reverseTunnel",
@@ -127,7 +124,6 @@ export const TOOL_CATALOG: ToolCatalogItem[] = [
     keywords: "reverse tunnel vps webhook 穿透 反向隧道",
     icon: Globe,
     color: "bg-orange-500",
-    beta: true,
   },
   {
     id: "pairdrop",
@@ -136,7 +132,6 @@ export const TOOL_CATALOG: ToolCatalogItem[] = [
     keywords: "pairdrop lan transfer file qrcode 局域网 传输 手机",
     icon: Send,
     color: "bg-pink-500",
-    beta: true,
   },
   {
     id: "vault",

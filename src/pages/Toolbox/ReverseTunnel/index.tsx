@@ -391,7 +391,6 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
         title="内网穿透"
         icon={Globe}
         onBack={onBack}
-        beta
         actions={
           <div className="flex items-center gap-2">
             <Button onClick={() => setShowHelp(true)} variant="secondary" size="sm">

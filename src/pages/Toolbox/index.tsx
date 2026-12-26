@@ -408,7 +408,7 @@ export function ToolboxPage() {
 function NetcatToolPanel({ onBack }: { onBack: () => void }) {
   return (
     <div className="flex flex-col h-full">
-      <ToolPanelHeader title="Netcat" icon={Radio} onBack={onBack} beta />
+      <ToolPanelHeader title="Netcat" icon={Radio} onBack={onBack} />
       <div className="flex-1 overflow-hidden">
         <NetcatTool />
       </div>

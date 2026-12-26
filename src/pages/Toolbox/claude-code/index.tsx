@@ -666,6 +666,7 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
         title="Claude Code 配置"
         icon={Terminal}
         onBack={onBack}
+        beta
         actions={
           <div className="flex items-center gap-2">
             <LaunchClaudeMenu

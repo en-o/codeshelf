@@ -133,7 +133,6 @@ export function PairDrop({ onBack }: PairDropProps) {
         title="跨设备传输"
         icon={Radio}
         onBack={onBack}
-        beta
         actions={
           <div className="flex items-center gap-2">
             {serviceStatus?.running && (
