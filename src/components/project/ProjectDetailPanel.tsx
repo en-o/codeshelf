@@ -15,14 +15,17 @@ import { ProjectQuickActions } from "./ProjectQuickActions";
 import { useProjectGitActions } from "./useProjectGitActions";
 import { CommitHistoryPanel } from "./git/CommitHistoryPanel";
 import { GitSidebar } from "./git/GitSidebar";
+import { GitDiffModal, type DiffTarget } from "./git/GitDiffModal";
 import { showToast } from "@/components/ui";
 import type { Project, GitStatus, CommitInfo, RemoteInfo } from "@/types";
 import {
   getGitStatus,
   getCommitHistory,
   getRemotes,
+  gitStashList,
   searchCommits,
   type ConflictFileContent,
+  type StashEntry,
 } from "@/services/git";
 import { updateProject } from "@/services/db";
 import { invoke } from "@tauri-apps/api/core";
@@ -79,7 +82,9 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [commits, setCommits] = useState<CommitInfo[]>([]);
   const [remotes, setRemotes] = useState<RemoteInfo[]>([]);
+  const [stashes, setStashes] = useState<StashEntry[]>([]);
   const [currentRemote, setCurrentRemote] = useState<string | null>(null);
+  const [diffTarget, setDiffTarget] = useState<DiffTarget | null>(null);
   const [loading, setLoading] = useState(true);
   const [showCategoryModal, setShowCategoryModal] = useState(false);
   const [showReadme, setShowReadme] = useState(false);
@@ -121,6 +126,10 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
     handleUnstageFiles,
     handleDiscardFiles,
     handleFetchRemote,
+    handleStashPush,
+    handleStashPop,
+    handleStashApply,
+    handleStashDrop,
     handleCopyCommitMessage,
     handleRevertCommit,
     handleCherryPickCommit,
@@ -169,7 +178,9 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
     setGitStatus(null);
     setCommits([]);
     setRemotes([]);
+    setStashes([]);
     setCurrentRemote(null);
+    setDiffTarget(null);
     loadProjectDetails(token);
   }, [project.path, historyLimit]);
 
@@ -287,13 +298,15 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
   async function loadProjectDetails(token = loadTokenRef.current) {
     try {
       setLoading(true);
-      const [status, remoteList] = await Promise.all([
+      const [status, remoteList, stashList] = await Promise.all([
         getGitStatus(project.path),
         getRemotes(project.path),
+        gitStashList(project.path).catch(() => [] as StashEntry[]),
       ]);
       if (isStale(token)) return;
       setGitStatus(status);
       setRemotes(remoteList);
+      setStashes(stashList);
       if (commitView !== "history") {
         const range = commitView === "ahead" ? "@{upstream}..HEAD" : "HEAD..@{upstream}";
         try {
@@ -553,6 +566,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
           <GitSidebar
             gitStatus={gitStatus}
             remotes={remotes}
+            stashes={stashes}
             currentRemote={currentRemote}
             onOpenBranchModal={() => setBranchModalMode("switch")}
             onCreateBranch={() => setBranchModalMode("create")}
@@ -568,6 +582,21 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
             onUnstageFiles={handleUnstageFiles}
             onDiscardFiles={handleDiscardFiles}
             onPreviewConflict={handlePreviewConflict}
+            onPreviewDiff={(file, mode) => {
+              const hasBoth =
+                Boolean(gitStatus?.staged.includes(file)) &&
+                Boolean(gitStatus?.unstaged.includes(file));
+              setDiffTarget({
+                kind: "worktree",
+                file,
+                mode,
+                allowModeSwitch: hasBoth,
+              });
+            }}
+            onStashPush={handleStashPush}
+            onStashPop={handleStashPop}
+            onStashApply={handleStashApply}
+            onStashDrop={handleStashDrop}
           />
 
           <ProjectQuickActions
@@ -614,6 +643,14 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
               onCopyMessage={handleCopyCommitMessage}
               onRevertCommit={handleRevertCommit}
               onCherryPickCommit={handleCherryPickCommit}
+              onPreviewCommitFileDiff={(commit, file) =>
+                setDiffTarget({
+                  kind: "commit",
+                  commitHash: commit.hash,
+                  shortHash: commit.shortHash,
+                  file,
+                })
+              }
             />
           </div>
         </div>
@@ -768,6 +805,15 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
           initialCreateMode={branchModalMode === "create"}
           onClose={() => setBranchModalMode(null)}
           onBranchChange={loadProjectDetails}
+        />
+      )}
+
+      {/* File Diff Preview Modal */}
+      {diffTarget && (
+        <GitDiffModal
+          projectPath={project.path}
+          target={diffTarget}
+          onClose={() => setDiffTarget(null)}
         />
       )}
 

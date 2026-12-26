@@ -1,8 +1,10 @@
 import { useState, useEffect } from "react";
-import { X, GitBranch, Plus, Check, RefreshCw, AlertCircle } from "lucide-react";
+import { X, GitBranch, GitMerge, Plus, Check, RefreshCw, AlertCircle, Trash2 } from "lucide-react";
 import { showToast } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
+import { errMsg } from "@/utils/errMsg";
 import type { BranchInfo } from "@/types";
-import { getBranches, checkoutBranch, createBranch, gitFetch } from "@/services/git";
+import { getBranches, checkoutBranch, createBranch, deleteBranch, mergeBranch, gitFetch } from "@/services/git";
 
 interface BranchSwitchModalProps {
   projectPath: string;
@@ -96,7 +98,88 @@ export function BranchSwitchModal({
       onClose();
     } catch (err) {
       setError("Failed to create branch: " + err);
-      showToast("error", "创建失败", String(err));
+      showToast("error", "创建失败", errMsg(err));
+    } finally {
+      setSwitching(false);
+    }
+  }
+
+  async function handleMergeBranch(branchName: string, e: React.MouseEvent) {
+    e.stopPropagation();
+    if (branchName === currentBranch || switching) return;
+
+    const ok = await confirmDialog({
+      title: `合并分支「${branchName}」到「${currentBranch}」？`,
+      description: `将执行 git merge --no-edit ${branchName}。若存在代码冲突，合并后会停留在冲突状态，可在侧边栏「冲突文件」中逐一解决。`,
+      variant: "warning",
+      confirmLabel: "合并",
+    });
+    if (!ok) return;
+
+    try {
+      setSwitching(true);
+      setError(null);
+      await mergeBranch(projectPath, branchName);
+      showToast("success", "合并成功", `已将 ${branchName} 合并到 ${currentBranch}`);
+      onBranchChange();
+      onClose();
+    } catch (err) {
+      const msg = errMsg(err);
+      setError("合并失败: " + msg);
+      showToast("error", "合并失败", msg);
+      // 发生冲突时也刷新父面板，让冲突文件列表立刻更新
+      onBranchChange();
+    } finally {
+      setSwitching(false);
+    }
+  }
+
+  async function handleDeleteBranch(branchName: string, e: React.MouseEvent) {
+    e.stopPropagation();
+    if (branchName === currentBranch || switching) return;
+
+    const ok = await confirmDialog({
+      title: `删除本地分支「${branchName}」？`,
+      description: `将执行安全删除（git branch -d ${branchName}）；若该分支仍有未合并提交，Git 会先拦截保护。`,
+      variant: "danger",
+      confirmLabel: "删除",
+    });
+    if (!ok) return;
+
+    try {
+      setSwitching(true);
+      setError(null);
+      await deleteBranch(projectPath, branchName, false);
+      showToast("success", "分支已删除", branchName);
+      await loadBranches();
+      onBranchChange();
+    } catch (err) {
+      const msg = errMsg(err);
+      if (msg.includes("not fully merged") || msg.includes("-D")) {
+        const forceOk = await confirmDialog({
+          title: `分支「${branchName}」尚未完全合并，是否强制删除？`,
+          description: `Git 提示：${msg}\n\n强制删除（git branch -D）可能会丢失该分支上未合并的提交，确定继续吗？`,
+          variant: "danger",
+          confirmLabel: "强制删除",
+        });
+        if (forceOk) {
+          try {
+            await deleteBranch(projectPath, branchName, true);
+            showToast("success", "分支已强制删除", branchName);
+            await loadBranches();
+            onBranchChange();
+            return;
+          } catch (forceErr) {
+            const forceMsg = errMsg(forceErr);
+            setError("强制删除失败: " + forceMsg);
+            showToast("error", "强制删除失败", forceMsg);
+            return;
+          }
+        }
+      } else {
+        setError("删除分支失败: " + msg);
+        showToast("error", "删除分支失败", msg);
+      }
     } finally {
       setSwitching(false);
     }
@@ -221,34 +304,57 @@ export function BranchSwitchModal({
                     本地分支 ({filteredLocalBranches.length})
                   </h4>
                   <div className="space-y-1">
-                    {filteredLocalBranches.map((branch) => (
-                      <button
-                        key={branch.name}
-                        onClick={() => handleCheckout(branch.name)}
-                        disabled={switching || branch.name === currentBranch}
-                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left transition-all ${
-                          branch.name === currentBranch
-                            ? "bg-blue-50 text-blue-700 cursor-default"
-                            : "hover:bg-gray-50 text-gray-700"
-                        }`}
-                      >
-                        <GitBranch
-                          size={16}
-                          className={branch.name === currentBranch ? "text-blue-500" : "text-gray-400"}
-                        />
-                        <span className="flex-1 font-medium text-sm truncate">
-                          {branch.name}
-                        </span>
-                        {branch.name === currentBranch && (
-                          <Check size={16} className="text-blue-500" />
-                        )}
-                        {branch.upstream && (
-                          <span className="text-xs text-gray-400 truncate max-w-[120px]">
-                            {branch.upstream}
+                    {filteredLocalBranches.map((branch) => {
+                      const isCur = branch.name === currentBranch;
+                      return (
+                        <div
+                          key={branch.name}
+                          onClick={() => !switching && !isCur && handleCheckout(branch.name)}
+                          className={`group w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-left transition-all ${
+                            isCur
+                              ? "bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 cursor-default"
+                              : "hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 cursor-pointer"
+                          }`}
+                        >
+                          <GitBranch
+                            size={16}
+                            className={isCur ? "text-blue-500 shrink-0" : "text-gray-400 shrink-0"}
+                          />
+                          <span className="flex-1 font-medium text-sm truncate">
+                            {branch.name}
                           </span>
-                        )}
-                      </button>
-                    ))}
+                          {branch.upstream && (
+                            <span className="text-xs text-gray-400 truncate max-w-[110px]">
+                              {branch.upstream}
+                            </span>
+                          )}
+                          {isCur ? (
+                            <Check size={16} className="text-blue-500 shrink-0" />
+                          ) : (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={switching}
+                                onClick={(e) => handleMergeBranch(branch.name, e)}
+                                className="p-1 rounded text-gray-400 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/30 transition-colors"
+                                title={`将 ${branch.name} 合并到 ${currentBranch}`}
+                              >
+                                <GitMerge size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={switching}
+                                onClick={(e) => handleDeleteBranch(branch.name, e)}
+                                className="p-1 rounded text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors"
+                                title={`删除本地分支 ${branch.name}`}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -262,17 +368,25 @@ export function BranchSwitchModal({
                   <div className="space-y-1">
                     {filteredRemoteBranches.map((branch) => {
                       return (
-                        <button
+                        <div
                           key={branch.name}
-                          onClick={() => handleCheckout(branch.name)}
-                          disabled={switching}
-                          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left hover:bg-gray-50 text-gray-600 transition-all"
+                          onClick={() => !switching && handleCheckout(branch.name)}
+                          className="group w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-left hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-300 transition-all cursor-pointer"
                         >
-                          <GitBranch size={16} className="text-gray-400" />
+                          <GitBranch size={16} className="text-gray-400 shrink-0" />
                           <span className="flex-1 font-medium text-sm truncate">
                             {branch.name}
                           </span>
-                        </button>
+                          <button
+                            type="button"
+                            disabled={switching}
+                            onClick={(e) => handleMergeBranch(branch.name, e)}
+                            className="p-1 rounded text-gray-400 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/30 transition-colors shrink-0"
+                            title={`将远程分支 ${branch.name} 合并到 ${currentBranch}`}
+                          >
+                            <GitMerge size={14} />
+                          </button>
+                        </div>
                       );
                     })}
                   </div>

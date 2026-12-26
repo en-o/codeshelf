@@ -108,6 +108,24 @@ pub struct CommitFileChange {
     pub filename: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GitFileDiff {
+    pub file: String,
+    pub diff: String,
+    pub truncated: bool,
+    pub is_binary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StashEntry {
+    pub index: u32,
+    pub reference: String,
+    pub message: String,
+    pub date: String,
+}
+
 #[derive(Debug, Serialize, Deserialize, specta::Type)]
 pub struct BranchInfo {
     pub name: String,

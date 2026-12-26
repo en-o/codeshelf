@@ -32,6 +32,7 @@ interface CommitCardProps {
   onCopyMessage: (message: string) => void;
   onRevertCommit: (commit: CommitInfo) => void;
   onCherryPickCommit: (commit: CommitInfo) => void;
+  onPreviewCommitFileDiff?: (commit: CommitInfo, file: string) => void;
 }
 
 export function CommitCard({
@@ -48,6 +49,7 @@ export function CommitCard({
   onCopyMessage,
   onRevertCommit,
   onCherryPickCommit,
+  onPreviewCommitFileDiff,
 }: CommitCardProps) {
   const [files, setFiles] = useState<CommitFileChange[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
@@ -166,8 +168,17 @@ export function CommitCard({
                 ) : (
                   <div className="commit-files-list">
                     {files.slice(0, 12).map((file) => (
-                      <div key={file.filename} className="commit-file-row">
-                        <span className="commit-file-name" title={file.filename}>{file.filename}</span>
+                      <div
+                        key={file.filename}
+                        className={`commit-file-row ${onPreviewCommitFileDiff ? "cursor-pointer hover:bg-blue-50/70 dark:hover:bg-blue-900/20 rounded px-1 -mx-1 transition-colors" : ""}`}
+                        onClick={(e) => {
+                          if (!onPreviewCommitFileDiff) return;
+                          e.stopPropagation();
+                          onPreviewCommitFileDiff(commit, file.filename);
+                        }}
+                        title={onPreviewCommitFileDiff ? `点击查看 ${file.filename} 的 Diff` : file.filename}
+                      >
+                        <span className="commit-file-name">{file.filename}</span>
                         <span className="commit-stat-add">+{file.insertions}</span>
                         <span className="commit-stat-del">-{file.deletions}</span>
                       </div>

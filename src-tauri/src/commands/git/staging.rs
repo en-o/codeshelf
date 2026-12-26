@@ -1,6 +1,6 @@
 // 暂存/还原/stash/commit/revert/cherry-pick
 
-use super::{is_system_junk_file, run_git_command};
+use super::{is_system_junk_file, run_git_command, StashEntry};
 use crate::error::AppResult;
 
 #[tauri::command]
@@ -97,6 +97,49 @@ pub async fn git_discard_files(
     }
 }
 
+fn validate_stash_ref(stash_ref: &str) -> AppResult<&str> {
+    let trimmed = stash_ref.trim();
+    let valid = trimmed
+        .strip_prefix("stash@{")
+        .and_then(|s| s.strip_suffix('}'))
+        .map(|num| !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or(false);
+    if !valid {
+        return Err(crate::error::AppError::from(format!(
+            "非法的 stash 引用: {}",
+            stash_ref
+        )));
+    }
+    Ok(trimmed)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn git_stash_list(path: String) -> AppResult<Vec<StashEntry>> {
+    let output = run_git_command(&path, &["stash", "list", "--format=%gd%x1f%gs%x1f%aI"])?;
+    let entries = output
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let parts: Vec<&str> = line.split('\x1f').collect();
+            if parts.len() < 3 {
+                return None;
+            }
+            let reference = parts[0].trim().to_string();
+            if reference.is_empty() {
+                return None;
+            }
+            Some(StashEntry {
+                index: idx as u32,
+                reference,
+                message: parts[1].trim().to_string(),
+                date: parts[2].trim().to_string(),
+            })
+        })
+        .collect();
+    Ok(entries)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn git_stash_push(path: String, message: Option<String>) -> AppResult<String> {
@@ -108,14 +151,31 @@ pub async fn git_stash_push(path: String, message: Option<String>) -> AppResult<
 
 #[tauri::command]
 #[specta::specta]
-pub async fn git_stash_pop(path: String) -> AppResult<String> {
-    run_git_command(&path, &["stash", "pop"])
+pub async fn git_stash_pop(path: String, stash_ref: Option<String>) -> AppResult<String> {
+    if let Some(r) = stash_ref.as_deref().filter(|s| !s.trim().is_empty()) {
+        let valid = validate_stash_ref(r)?;
+        run_git_command(&path, &["stash", "pop", valid])
+    } else {
+        run_git_command(&path, &["stash", "pop"])
+    }
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn git_stash_apply(path: String) -> AppResult<String> {
-    run_git_command(&path, &["stash", "apply"])
+pub async fn git_stash_apply(path: String, stash_ref: Option<String>) -> AppResult<String> {
+    if let Some(r) = stash_ref.as_deref().filter(|s| !s.trim().is_empty()) {
+        let valid = validate_stash_ref(r)?;
+        run_git_command(&path, &["stash", "apply", valid])
+    } else {
+        run_git_command(&path, &["stash", "apply"])
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn git_stash_drop(path: String, stash_ref: String) -> AppResult<String> {
+    let valid = validate_stash_ref(&stash_ref)?;
+    run_git_command(&path, &["stash", "drop", valid])
 }
 
 #[tauri::command]

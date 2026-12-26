@@ -1,10 +1,13 @@
-import { Check, CircleDot, Database, DownloadCloud, FilePlus2, GitBranch, GitCompareArrows, Minus, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Archive, ArchiveRestore, Check, CircleDot, Database, DownloadCloud, Eye, FilePlus2, GitBranch, GitCompareArrows, Minus, Play, Plus, RotateCcw, Trash2 } from "lucide-react";
 import type { GitStatus, RemoteInfo } from "@/types";
-import { getRemoteType } from "./gitUtils";
+import type { StashEntry } from "@/services/git";
+import { formatRelativeTime, getRemoteType } from "./gitUtils";
 
 interface GitSidebarProps {
   gitStatus: GitStatus | null;
   remotes: RemoteInfo[];
+  stashes: StashEntry[];
   currentRemote: string | null;
   onOpenBranchModal: () => void;
   onCreateBranch?: () => void;
@@ -17,11 +20,17 @@ interface GitSidebarProps {
   onUnstageFiles: (files: string[]) => void;
   onDiscardFiles: (files: string[], includeUntracked: boolean) => void;
   onPreviewConflict: (file: string) => void;
+  onPreviewDiff: (file: string, mode: "staged" | "unstaged" | "untracked") => void;
+  onStashPush: (message?: string) => Promise<void>;
+  onStashPop: (stashRef: string) => void;
+  onStashApply: (stashRef: string) => void;
+  onStashDrop: (stashRef: string, message: string) => void;
 }
 
 export function GitSidebar({
   gitStatus,
   remotes,
+  stashes,
   currentRemote,
   onOpenBranchModal,
   onCreateBranch,
@@ -34,7 +43,27 @@ export function GitSidebar({
   onUnstageFiles,
   onDiscardFiles,
   onPreviewConflict,
+  onPreviewDiff,
+  onStashPush,
+  onStashPop,
+  onStashApply,
+  onStashDrop,
 }: GitSidebarProps) {
+  const [showStashInput, setShowStashInput] = useState(false);
+  const [stashMsg, setStashMsg] = useState("");
+  const [stashing, setStashing] = useState(false);
+
+  async function submitStash() {
+    if (stashing) return;
+    setStashing(true);
+    try {
+      await onStashPush(stashMsg.trim() || undefined);
+      setStashMsg("");
+      setShowStashInput(false);
+    } finally {
+      setStashing(false);
+    }
+  }
   const changeCount = (gitStatus?.staged.length || 0) + (gitStatus?.unstaged.length || 0) + (gitStatus?.untracked.length || 0) + (gitStatus?.conflicted.length || 0);
   const branchState = gitStatus?.ahead || gitStatus?.behind
     ? `领先 ${gitStatus.ahead} / 落后 ${gitStatus.behind}`
@@ -124,6 +153,7 @@ export function GitSidebar({
               tone="staged"
               onPrimary={onUnstageFiles}
               onDiscard={(files) => onDiscardFiles(files, false)}
+              onPreview={(file) => onPreviewDiff(file, "staged")}
             />
             <ChangeGroup
               title="未暂存"
@@ -131,6 +161,7 @@ export function GitSidebar({
               tone="modified"
               onPrimary={onStageFiles}
               onDiscard={(files) => onDiscardFiles(files, false)}
+              onPreview={(file) => onPreviewDiff(file, "unstaged")}
             />
             <ChangeGroup
               title="未跟踪"
@@ -138,6 +169,7 @@ export function GitSidebar({
               tone="untracked"
               onPrimary={onStageFiles}
               onDiscard={(files) => onDiscardFiles(files, true)}
+              onPreview={(file) => onPreviewDiff(file, "untracked")}
             />
           </div>
         ) : (
@@ -147,6 +179,105 @@ export function GitSidebar({
           </div>
         )}
       </div>
+
+      {/* Stash 暂存栈 */}
+      {(stashes.length > 0 || changeCount > 0) && (
+        <div className="sidebar-section">
+          <div className="section-header">
+            <span className="section-title inline-flex items-center gap-1">
+              <Archive size={13} />
+              暂存栈 (Stash)
+            </span>
+            <div className="flex items-center gap-1.5">
+              {changeCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowStashInput((v) => !v)}
+                  className="text-[11px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors"
+                  title="把当前未提交改动暂存起来，方便切分支"
+                >
+                  + 存入
+                </button>
+              )}
+              <span className="commits-count">{stashes.length}</span>
+            </div>
+          </div>
+
+          {showStashInput && (
+            <div className="mb-2 flex items-center gap-1">
+              <input
+                type="text"
+                value={stashMsg}
+                onChange={(e) => setStashMsg(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void submitStash();
+                  if (e.key === "Escape") setShowStashInput(false);
+                }}
+                placeholder="备注（可选，回车存入）"
+                autoFocus
+                className="flex-1 min-w-0 px-2 py-1 text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800"
+              />
+              <button
+                type="button"
+                disabled={stashing}
+                onClick={() => void submitStash()}
+                className="px-2 py-1 text-xs rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 shrink-0"
+              >
+                存
+              </button>
+            </div>
+          )}
+
+          {stashes.length === 0 ? (
+            <div className="text-xs text-gray-400 px-1 py-1">暂无暂存记录</div>
+          ) : (
+            <div className="space-y-1.5 max-h-40 overflow-y-auto">
+              {stashes.slice(0, 10).map((s) => (
+                <div
+                  key={s.reference}
+                  className="group flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-gray-200/80 dark:border-gray-700/80 bg-white/80 dark:bg-gray-800/60 text-xs"
+                  title={`${s.reference}: ${s.message}`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-gray-700 dark:text-gray-200">
+                      {s.message}
+                    </div>
+                    <div className="text-[10px] text-gray-400 font-mono">
+                      {s.reference} · {formatRelativeTime(s.date)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onStashApply(s.reference)}
+                      className="p-1 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30"
+                      title="应用（保留暂存记录）"
+                    >
+                      <Play size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onStashPop(s.reference)}
+                      className="p-1 rounded text-gray-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/30"
+                      title="弹出并应用（应用后移除该记录）"
+                    >
+                      <ArchiveRestore size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onStashDrop(s.reference, s.message)}
+                      className="p-1 rounded text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30"
+                      title="删除这条暂存记录"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="sidebar-section sidebar-section-flex">
         <div className="section-header">
@@ -260,9 +391,10 @@ interface ChangeGroupProps {
   tone: "staged" | "modified" | "untracked";
   onPrimary: (files: string[]) => void;
   onDiscard: (files: string[]) => void;
+  onPreview: (file: string) => void;
 }
 
-function ChangeGroup({ title, files, tone, onPrimary, onDiscard }: ChangeGroupProps) {
+function ChangeGroup({ title, files, tone, onPrimary, onDiscard, onPreview }: ChangeGroupProps) {
   if (files.length === 0) return null;
   const primaryLabel = tone === "staged" ? "restore --staged" : "add";
   const PrimaryIcon = tone === "staged" ? Minus : Plus;
@@ -283,10 +415,18 @@ function ChangeGroup({ title, files, tone, onPrimary, onDiscard }: ChangeGroupPr
       </div>
       <div className="git-change-list">
         {files.slice(0, 8).map((file) => (
-          <div key={`${tone}-${file}`} className="git-change-row" title={file}>
+          <div key={`${tone}-${file}`} className="git-change-row" title={`点击查看 ${file} 的 Diff`}>
             {tone === "untracked" ? <FilePlus2 size={12} /> : <CircleDot size={12} />}
-            <span>{file}</span>
+            <span
+              className="cursor-pointer hover:text-blue-600 dark:hover:text-blue-400"
+              onClick={() => onPreview(file)}
+            >
+              {file}
+            </span>
             <div className="git-change-row-actions">
+              <button onClick={() => onPreview(file)} title="查看文件 Diff">
+                <Eye size={11} />
+              </button>
               <button onClick={() => onPrimary([file])} title={`git ${primaryLabel}`}>
                 <PrimaryIcon size={11} />
               </button>

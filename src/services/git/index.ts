@@ -17,6 +17,20 @@ export interface ConflictFileContent {
   worktree?: string;
 }
 
+export interface GitFileDiff {
+  file: string;
+  diff: string;
+  truncated: boolean;
+  isBinary: boolean;
+}
+
+export interface StashEntry {
+  index: number;
+  reference: string;
+  message: string;
+  date: string;
+}
+
 export async function scanDirectory(path: string, depth?: number): Promise<GitRepo[]> {
   return invoke("scan_directory", { path, depth });
 }
@@ -38,6 +52,22 @@ export async function getCommitFiles(
   commitHash: string
 ): Promise<CommitFileChange[]> {
   return invoke("get_commit_files", { path, commitHash });
+}
+
+export async function getWorktreeFileDiff(
+  path: string,
+  file: string,
+  mode: "staged" | "unstaged" | "untracked"
+): Promise<GitFileDiff> {
+  return invoke("get_worktree_file_diff", { path, file, mode });
+}
+
+export async function getCommitFileDiff(
+  path: string,
+  commitHash: string,
+  file: string
+): Promise<GitFileDiff> {
+  return invoke("get_commit_file_diff", { path, commitHash, file });
 }
 
 export async function searchCommits(
@@ -126,6 +156,41 @@ export async function createBranch(
   checkout: boolean = true
 ): Promise<string> {
   return invoke("create_branch", { path, branch, checkout });
+}
+
+export async function deleteBranch(
+  path: string,
+  branch: string,
+  force: boolean = false
+): Promise<string> {
+  return invoke("delete_branch", { path, branch, force });
+}
+
+export async function mergeBranch(
+  path: string,
+  branch: string
+): Promise<string> {
+  return invoke("merge_branch", { path, branch });
+}
+
+export async function gitStashList(path: string): Promise<StashEntry[]> {
+  return invoke("git_stash_list", { path });
+}
+
+export async function gitStashPush(path: string, message?: string): Promise<string> {
+  return invoke("git_stash_push", { path, message: message ?? null });
+}
+
+export async function gitStashPop(path: string, stashRef?: string): Promise<string> {
+  return invoke("git_stash_pop", { path, stashRef: stashRef ?? null });
+}
+
+export async function gitStashApply(path: string, stashRef?: string): Promise<string> {
+  return invoke("git_stash_apply", { path, stashRef: stashRef ?? null });
+}
+
+export async function gitStashDrop(path: string, stashRef: string): Promise<string> {
+  return invoke("git_stash_drop", { path, stashRef });
 }
 
 export async function gitAdd(

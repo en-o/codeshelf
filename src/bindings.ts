@@ -53,6 +53,29 @@ async getCommitFiles(path: string, commitHash: string) : Promise<Result<CommitFi
 }
 },
 /**
+ * 读取工作区单个文件的 Diff：支持 `staged` / `unstaged` / `untracked`。
+ * 输出严格截断在 256KB 内，防止超大生成文件/锁文件撑爆前端内存。
+ */
+async getWorktreeFileDiff(path: string, file: string, mode: string) : Promise<Result<GitFileDiff, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_worktree_file_diff", { path, file, mode }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 读取某次历史提交中单个文件的 Diff（同样限制 256KB）。
+ */
+async getCommitFileDiff(path: string, commitHash: string, file: string) : Promise<Result<GitFileDiff, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_commit_file_diff", { path, commitHash, file }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * 搜索提交历史
  */
 async searchCommits(path: string, query: string, searchType: string | null, limit: number | null) : Promise<Result<CommitInfo[], string>> {
@@ -167,6 +190,22 @@ async createBranch(path: string, branch: string, checkout: boolean) : Promise<Re
     else return { status: "error", error: e  as any };
 }
 },
+async deleteBranch(path: string, branch: string, force: boolean) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_branch", { path, branch, force }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async mergeBranch(path: string, branch: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("merge_branch", { path, branch }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async gitAdd(path: string, files: string[]) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("git_add", { path, files }) };
@@ -191,6 +230,14 @@ async gitDiscardFiles(path: string, files: string[], includeUntracked: boolean) 
     else return { status: "error", error: e  as any };
 }
 },
+async gitStashList(path: string) : Promise<Result<StashEntry[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("git_stash_list", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async gitStashPush(path: string, message: string | null) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("git_stash_push", { path, message }) };
@@ -199,17 +246,25 @@ async gitStashPush(path: string, message: string | null) : Promise<Result<string
     else return { status: "error", error: e  as any };
 }
 },
-async gitStashPop(path: string) : Promise<Result<string, string>> {
+async gitStashPop(path: string, stashRef: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("git_stash_pop", { path }) };
+    return { status: "ok", data: await TAURI_INVOKE("git_stash_pop", { path, stashRef }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
-async gitStashApply(path: string) : Promise<Result<string, string>> {
+async gitStashApply(path: string, stashRef: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("git_stash_apply", { path }) };
+    return { status: "ok", data: await TAURI_INVOKE("git_stash_apply", { path, stashRef }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async gitStashDrop(path: string, stashRef: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("git_stash_drop", { path, stashRef }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3754,6 +3809,7 @@ exposeLan?: boolean | null }
  */
 export type ForwardStats = { ruleId: string; connections: number; bytesIn: number; bytesOut: number }
 export type GenerateResumeFragmentRequest = { requestId: string; provider: AiProviderConfig; jobDirection: NodeJobDirection; jdKeywords: string[]; tone: NodeTone; knowledgeDocs: KnowledgeInput[]; fragment: JsonValue }
+export type GitFileDiff = { file: string; diff: string; truncated: boolean; isBinary: boolean }
 export type GitRepo = { path: string; name: string }
 export type GitStatus = { branch: string; is_clean: boolean; staged: string[]; unstaged: string[]; untracked: string[]; conflicted: string[]; ahead: number; behind: number; 
 /**
@@ -4263,6 +4319,7 @@ restoreError: string | null; dataDir: string; logsDir: string;
  * 可用备份时间戳，新到旧
  */
 backups: string[] }
+export type StashEntry = { index: number; reference: string; message: string; date: string }
 /**
  * 单个分支的同步结果。
  */

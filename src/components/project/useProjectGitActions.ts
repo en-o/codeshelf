@@ -15,6 +15,10 @@ import {
   gitUnstage,
   gitDiscardFiles,
   gitFetch,
+  gitStashPush,
+  gitStashPop,
+  gitStashApply,
+  gitStashDrop,
   gitRevertCommit,
   gitCherryPick,
   getConflictFileContent,
@@ -235,6 +239,57 @@ export function useProjectGitActions({
     }
   }
 
+  async function handleStashPush(message?: string) {
+    try {
+      await gitStashPush(projectPath, message);
+      await refreshAndMark();
+      showToast("success", "已存入暂存栈", message?.trim() || "CodeShelf stash");
+    } catch (error) {
+      console.error("Failed to stash push:", error);
+      showToast("error", "暂存失败", errMsg(error));
+    }
+  }
+
+  async function handleStashPop(stashRef: string) {
+    try {
+      await gitStashPop(projectPath, stashRef);
+      await refreshAndMark();
+      showToast("success", "已弹出并应用暂存", stashRef);
+    } catch (error) {
+      console.error("Failed to stash pop:", error);
+      showToast("error", "弹出暂存失败", errMsg(error));
+    }
+  }
+
+  async function handleStashApply(stashRef: string) {
+    try {
+      await gitStashApply(projectPath, stashRef);
+      await refreshAndMark();
+      showToast("success", "已应用暂存（保留记录）", stashRef);
+    } catch (error) {
+      console.error("Failed to stash apply:", error);
+      showToast("error", "应用暂存失败", errMsg(error));
+    }
+  }
+
+  async function handleStashDrop(stashRef: string, message: string) {
+    const ok = await confirmDialog({
+      title: `删除暂存记录 ${stashRef}？`,
+      description: `${message}\n\n删除后不可恢复，确定丢弃这条暂存记录吗？`,
+      variant: "danger",
+      confirmLabel: "删除",
+    });
+    if (!ok) return;
+    try {
+      await gitStashDrop(projectPath, stashRef);
+      await refreshAndMark();
+      showToast("success", "已删除暂存记录", stashRef);
+    } catch (error) {
+      console.error("Failed to stash drop:", error);
+      showToast("error", "删除暂存失败", errMsg(error));
+    }
+  }
+
   return {
     pulling,
     pushing,
@@ -244,6 +299,10 @@ export function useProjectGitActions({
     handleUnstageFiles,
     handleDiscardFiles,
     handleFetchRemote,
+    handleStashPush,
+    handleStashPop,
+    handleStashApply,
+    handleStashDrop,
     handleCopyCommitMessage,
     handleRevertCommit,
     handleCherryPickCommit,

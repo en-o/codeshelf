@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react";
-import { X, GitCommit, CloudUpload, FileText, Plus, Minus, Circle, CheckSquare, Square, Loader2 } from "lucide-react";
+import { X, GitCommit, CloudUpload, FileText, Plus, Minus, Circle, CheckSquare, Square, Loader2, Eye } from "lucide-react";
 import { showToast } from "@/components/ui";
 import type { GitStatus, RemoteInfo } from "@/types";
 import { getGitStatus, getRemotes, gitAdd, gitUnstage, gitCommit, gitPush } from "@/services/git";
+import { GitDiffModal, type DiffTarget } from "./git/GitDiffModal";
 
 /**
  * 同一个文件可以**同时**有已暂存和未暂存的改动（先 `git add` 再继续改），
@@ -49,6 +50,7 @@ export function GitCommitModal({ projectPath, currentRemote, currentBranch, onCl
   // 提交后是否推送。默认**关闭**：推送是对外、不可逆的动作，
   // 默认勾选会让一次误提交立刻扩散到远程。要推的人自己勾。
   const [pushAfterCommit, setPushAfterCommit] = useState(false);
+  const [diffTarget, setDiffTarget] = useState<DiffTarget | null>(null);
 
   useEffect(() => {
     loadGitInfo();
@@ -341,6 +343,22 @@ export function GitCommitModal({ projectPath, currentRemote, currentBranch, onCl
                         )}
                         <span className="text-sm text-gray-700 font-mono truncate flex-1">{file.path}</span>
                         <span className={`text-xs px-2 py-0.5 rounded ${label.color}`}>{label.text}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDiffTarget({
+                              kind: "worktree",
+                              file: file.path,
+                              mode: file.untracked ? "untracked" : file.unstaged ? "unstaged" : "staged",
+                              allowModeSwitch: file.staged && file.unstaged,
+                            });
+                          }}
+                          className="p-1 rounded text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"
+                          title="查看该文件 Diff"
+                        >
+                          <Eye size={14} />
+                        </button>
                       </div>
                     );
                   })}
@@ -426,6 +444,14 @@ export function GitCommitModal({ projectPath, currentRemote, currentBranch, onCl
           )}
         </div>
       </div>
+
+      {diffTarget && (
+        <GitDiffModal
+          projectPath={projectPath}
+          target={diffTarget}
+          onClose={() => setDiffTarget(null)}
+        />
+      )}
     </div>
   );
 }

@@ -28,6 +28,7 @@ interface CommitHistoryPanelProps {
   onCopyMessage: (message: string) => void;
   onRevertCommit: (commit: CommitInfo) => void;
   onCherryPickCommit: (commit: CommitInfo) => void;
+  onPreviewCommitFileDiff?: (commit: CommitInfo, file: string) => void;
 }
 
 export function CommitHistoryPanel({
@@ -53,6 +54,7 @@ export function CommitHistoryPanel({
   onCopyMessage,
   onRevertCommit,
   onCherryPickCommit,
+  onPreviewCommitFileDiff,
 }: CommitHistoryPanelProps) {
   const visibleCommits = useMemo(() => commits, [commits]);
   const emptyText = searchQuery.trim()
@@ -124,6 +126,7 @@ export function CommitHistoryPanel({
                 onCopyMessage={onCopyMessage}
                 onRevertCommit={onRevertCommit}
                 onCherryPickCommit={onCherryPickCommit}
+                onPreviewCommitFileDiff={onPreviewCommitFileDiff}
               />
             ))}
             {!searchQuery.trim() && visibleCommits.length >= historyLimit && (

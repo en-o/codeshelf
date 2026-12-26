@@ -1,6 +1,6 @@
 // 分支命令：get_branches / checkout_branch / create_branch
 
-use super::{run_git_command, BranchInfo};
+use super::{run_git_command, run_git_command_async, BranchInfo};
 use crate::error::AppResult;
 
 /// 解析 `git for-each-ref` 输出，避免 `git branch -a -vv` 受 commit subject 中 `[tag]` 干扰，
@@ -99,6 +99,27 @@ pub async fn create_branch(path: String, branch: String, checkout: bool) -> AppR
         // Just create the branch without checking out
         run_git_command(&path, &["branch", &branch])
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_branch(path: String, branch: String, force: bool) -> AppResult<String> {
+    let branch = branch.trim();
+    if branch.is_empty() {
+        return Err(crate::error::AppError::from("分支名不能为空".to_string()));
+    }
+    let flag = if force { "-D" } else { "-d" };
+    run_git_command(&path, &["branch", flag, branch])
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn merge_branch(path: String, branch: String) -> AppResult<String> {
+    let branch = branch.trim().to_string();
+    if branch.is_empty() {
+        return Err(crate::error::AppError::from("要合并的分支名不能为空".to_string()));
+    }
+    run_git_command_async(path, vec!["merge".to_string(), "--no-edit".to_string(), branch]).await
 }
 
 #[cfg(test)]

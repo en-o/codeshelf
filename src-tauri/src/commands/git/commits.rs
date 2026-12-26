@@ -1,7 +1,27 @@
 // 提交历史、详情、文件变更、搜索
 
-use super::{run_git_command, run_git_command_async, CommitFileChange, CommitInfo};
+use super::{run_git_command, run_git_command_async, CommitFileChange, CommitInfo, GitFileDiff};
 use crate::error::AppResult;
+
+const MAX_DIFF_BYTES: usize = 256 * 1024;
+
+fn truncate_diff(raw: String) -> (String, bool) {
+    if raw.len() <= MAX_DIFF_BYTES {
+        return (raw, false);
+    }
+    let mut end = MAX_DIFF_BYTES;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    (raw[..end].to_string(), true)
+}
+
+fn is_binary_diff_output(diff: &str) -> bool {
+    diff.lines().any(|line| {
+        line.starts_with("Binary files ")
+            || line.starts_with("GIT binary patch")
+    })
+}
 
 /// 解析分支/标签引用
 fn parse_refs(refs_str: &str) -> Option<Vec<String>> {
@@ -278,6 +298,138 @@ pub async fn search_commits(
 
     let output = run_git_command_async(path, args).await?;
     Ok(parse_log_records(&output, false))
+}
+
+/// 读取工作区单个文件的 Diff：支持 `staged` / `unstaged` / `untracked`。
+/// 输出严格截断在 256KB 内，防止超大生成文件/锁文件撑爆前端内存。
+#[tauri::command]
+#[specta::specta]
+pub async fn get_worktree_file_diff(
+    path: String,
+    file: String,
+    mode: String,
+) -> AppResult<GitFileDiff> {
+    if mode == "untracked" {
+        let file_clone = file.clone();
+        return tokio::task::spawn_blocking(move || {
+            read_untracked_file_as_diff(&path, &file_clone)
+        })
+        .await
+        .map_err(|e| crate::error::AppError::from(format!("读取未跟踪文件线程失败: {}", e)))?;
+    }
+
+    let mut args = vec!["diff".to_string(), "--no-color".to_string()];
+    if mode == "staged" {
+        args.push("--cached".to_string());
+    }
+    args.push("--".to_string());
+    args.push(file.clone());
+
+    let raw = run_git_command_async(path, args).await?;
+    let is_binary = is_binary_diff_output(&raw);
+    let (diff, truncated) = truncate_diff(raw);
+    Ok(GitFileDiff {
+        file,
+        diff,
+        truncated,
+        is_binary,
+    })
+}
+
+fn read_untracked_file_as_diff(repo_path: &str, rel_file: &str) -> AppResult<GitFileDiff> {
+    use std::io::Read;
+
+    let repo_root = std::path::Path::new(repo_path)
+        .canonicalize()
+        .map_err(|e| crate::error::AppError::from(format!("解析仓库路径失败: {}", e)))?;
+    let candidate = repo_root.join(rel_file);
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|e| crate::error::AppError::from(format!("无法访问文件 {}: {}", rel_file, e)))?;
+
+    if !canonical.starts_with(&repo_root) {
+        return Err(crate::error::AppError::from(
+            "文件路径超出仓库目录范围，拒绝读取".to_string(),
+        ));
+    }
+    if canonical.is_dir() {
+        return Ok(GitFileDiff {
+            file: rel_file.to_string(),
+            diff: String::new(),
+            truncated: false,
+            is_binary: false,
+        });
+    }
+
+    let mut f = std::fs::File::open(&canonical)
+        .map_err(|e| crate::error::AppError::from(format!("打开文件失败: {}", e)))?;
+    let mut buf = Vec::new();
+    let mut limited = (&mut f).take((MAX_DIFF_BYTES + 1) as u64);
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|e| crate::error::AppError::from(format!("读取文件失败: {}", e)))?;
+
+    let truncated = buf.len() > MAX_DIFF_BYTES;
+    if truncated {
+        buf.truncate(MAX_DIFF_BYTES);
+    }
+
+    // 前 8KB 含 NUL 字节视作二进制文件，不按文本展开
+    let check_len = buf.len().min(8192);
+    if buf[..check_len].contains(&0) {
+        return Ok(GitFileDiff {
+            file: rel_file.to_string(),
+            diff: format!("Binary file {} (untracked)", rel_file),
+            truncated: false,
+            is_binary: true,
+        });
+    }
+
+    let text = String::from_utf8_lossy(&buf);
+    let mut out = String::with_capacity(text.len() + 128);
+    out.push_str(&format!("--- /dev/null\n+++ b/{}\n", rel_file));
+    let line_count = text.lines().count();
+    out.push_str(&format!("@@ -0,0 +1,{} @@\n", line_count));
+    for line in text.lines() {
+        out.push('+');
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    let (diff, extra_trunc) = truncate_diff(out);
+    Ok(GitFileDiff {
+        file: rel_file.to_string(),
+        diff,
+        truncated: truncated || extra_trunc,
+        is_binary: false,
+    })
+}
+
+/// 读取某次历史提交中单个文件的 Diff（同样限制 256KB）。
+#[tauri::command]
+#[specta::specta]
+pub async fn get_commit_file_diff(
+    path: String,
+    commit_hash: String,
+    file: String,
+) -> AppResult<GitFileDiff> {
+    let args = vec![
+        "show".to_string(),
+        "--no-color".to_string(),
+        "--format=".to_string(),
+        commit_hash,
+        "--".to_string(),
+        file.clone(),
+    ];
+    let raw = run_git_command_async(path, args).await?;
+    let is_binary = is_binary_diff_output(&raw);
+    let (diff, truncated) = truncate_diff(raw);
+    Ok(GitFileDiff {
+        file,
+        diff,
+        truncated,
+        is_binary,
+    })
 }
 
 #[cfg(test)]
