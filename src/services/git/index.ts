@@ -107,9 +107,10 @@ export async function gitPush(
   path: string,
   remote: string,
   branch: string,
-  force: boolean = false
+  force: boolean = false,
+  pushTags: boolean = false
 ): Promise<string> {
-  return invoke("git_push", { path, remote, branch, force });
+  return invoke("git_push", { path, remote, branch, force, pushTags });
 }
 
 export async function gitPull(
@@ -221,6 +222,14 @@ export async function gitRevertCommit(path: string, commitHash: string): Promise
 
 export async function gitCherryPick(path: string, commitHash: string): Promise<string> {
   return invoke("git_cherry_pick", { path, commitHash });
+}
+
+export async function gitResetToCommit(
+  path: string,
+  commitHash: string,
+  mode: "soft" | "mixed" | "hard"
+): Promise<string> {
+  return invoke("git_reset_to_commit", { path, commitHash, mode });
 }
 
 export async function getConflictFileContent(path: string, file: string): Promise<ConflictFileContent> {
