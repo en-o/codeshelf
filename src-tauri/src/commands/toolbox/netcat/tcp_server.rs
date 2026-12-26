@@ -316,7 +316,7 @@ async fn handle_client_connection(
                 }
                 Ok(Ok(n)) => {
                     message_count += 1;
-                    log::info!(
+                    log::debug!(
                         "Netcat Server [{}] 收到第{}条数据: {} bytes from {}",
                         client_id_clone,
                         message_count,
@@ -325,34 +325,16 @@ async fn handle_client_connection(
                     );
                     let data = buffer[..n].to_vec();
 
-                    // 使用 spawn 来避免阻塞读取循环
-                    let app_for_handle = app_clone.clone();
-                    let state_for_handle = session_state_clone.clone();
-                    let client_id_for_handle = client_id_clone.clone();
-                    let client_addr_for_handle = client_addr.clone();
-                    let msg_num = message_count;
-
-                    tokio::spawn(async move {
-                        handle_received_data(
-                            &app_for_handle,
-                            &state_for_handle,
-                            data,
-                            Some(client_id_for_handle.clone()),
-                            Some(client_addr_for_handle.clone()),
-                        )
-                        .await;
-                        log::debug!(
-                            "Netcat Server [{}] 第{}条数据处理完成",
-                            client_id_for_handle,
-                            msg_num
-                        );
-                    });
-
-                    log::debug!(
-                        "Netcat Server [{}] 数据已提交处理: client={}",
-                        client_id_clone,
-                        client_addr
-                    );
+                    // 直接在连接读取循环内顺序处理：避免每 8KB 分片无上限 spawn 导致
+                    // 任务堆积 OOM 与消息乱序，同时利用 TCP 窗口提供自然背压。
+                    handle_received_data(
+                        &app_clone,
+                        &session_state_clone,
+                        data,
+                        Some(client_id_clone.clone()),
+                        Some(client_addr.clone()),
+                    )
+                    .await;
                 }
                 Ok(Err(e)) => {
                     log::error!(
@@ -458,9 +440,10 @@ async fn handle_received_data(
                 }
             }
 
-            let message = NetcatMessage {
+            let sid = state.session.id.clone();
+            let message = state.push_message(NetcatMessage {
                 id: message_id.clone(),
-                session_id: state.session.id.clone(),
+                session_id: sid.clone(),
                 direction: MessageDirection::Received,
                 data: data_preview,
                 format: DataFormat::Text,
@@ -468,16 +451,8 @@ async fn handle_received_data(
                 timestamp: now,
                 client_id,
                 client_addr,
-            };
+            });
 
-            state.messages.push(message.clone());
-
-            // 限制消息历史
-            if state.messages.len() > 1000 {
-                state.messages.remove(0);
-            }
-
-            let sid = state.session.id.clone();
             let msg_count = state.session.message_count;
             log::debug!(
                 "Netcat Server 状态更新完成: session={}, 消息总数={}",

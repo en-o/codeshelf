@@ -1,5 +1,6 @@
 import { useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import {
   executeTool,
   getCompaction,
@@ -104,7 +105,7 @@ export function useChatRunner(deps: ChatRunnerDeps) {
       showToast("success", `已自动压缩到 ${res.version}（覆盖 ${res.sourceMessageCount} 条）`);
       return saved;
     } catch (err) {
-      showToast("warning", `自动压缩失败：${err instanceof Error ? err.message : "未知错误"}`);
+      showToast("warning", `自动压缩失败：${errMsg(err, "未知错误")}`);
       return session;
     } finally {
       autoCompactingRef.current = false;

@@ -1,12 +1,9 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  ResumeDataSource,
-  GeneratedResume,
   JobDirection,
   PersonalInfo,
   ProjectKnowledge,
-  ResumeV2,
   SavedResume,
   STARExperience,
 } from "@/types/resume";
@@ -21,12 +18,9 @@ import {
 import type { KnowledgeRunRecord } from "@/services/resume/knowledgeStore";
 
 interface ResumeGeneratorState {
-  data: ResumeDataSource | null;
-  generatedResume: GeneratedResume | null;
   selectedDirection: JobDirection;
   selectedProjects: string[];
   isOpen: boolean;
-  isAnalyzing: boolean;
 }
 
 /** 单个项目背景知识 agent 的运行状态。按 projectId 隔离,跨页面/tab 不丢,关窗口才清。 */
@@ -63,16 +57,10 @@ interface ResumeState {
   /** 简历 agent 运行状态 */
   resumeRun: ResumeRunState | null;
   setSavedResumes: (resumes: unknown[]) => void;
-  saveCurrentResume: () => Promise<void>;
-  loadSavedResume: (resume: SavedResume) => void;
   deleteSavedResume: (id: string) => Promise<void>;
-  setResumeGeneratorData: (data: ResumeDataSource | null) => void;
-  setGeneratedResume: (resume: GeneratedResume | null) => void;
   setResumeGeneratorDirection: (direction: JobDirection) => void;
   setResumeGeneratorSelectedProjects: (projects: string[]) => void;
   setResumeGeneratorOpen: (isOpen: boolean) => void;
-  setResumeGeneratorAnalyzing: (isAnalyzing: boolean) => void;
-  clearResumeGeneratorState: () => void;
   // 背景知识管理
   loadAllKnowledgeFromDisk: (resolveName?: (projectId: string) => { name?: string; path?: string } | undefined) => Promise<void>;
   upsertKnowledge: (doc: ProjectKnowledge, userEdited: boolean) => Promise<void>;
@@ -91,12 +79,9 @@ interface ResumeState {
 }
 
 const INITIAL_STATE: ResumeGeneratorState = {
-  data: null,
-  generatedResume: null,
   selectedDirection: "backend",
   selectedProjects: [],
   isOpen: false,
-  isAnalyzing: false,
 };
 
 function emptyStar(): STARExperience {
@@ -249,10 +234,6 @@ function normalizeSavedResumes(resumes: unknown[]): SavedResume[] {
     .filter((resume): resume is SavedResume => resume !== null);
 }
 
-function generatedToSavedResume(resume: GeneratedResume | ResumeV2): SavedResume {
-  return normalizeSavedResume({ ...resume, isSaved: true })!;
-}
-
 export const useResumeStore = create<ResumeState>()((set, get) => ({
   resumeGeneratorState: INITIAL_STATE,
   savedResumes: [],
@@ -261,67 +242,16 @@ export const useResumeStore = create<ResumeState>()((set, get) => ({
   knowledgeRuns: {},
   resumeRun: null,
   setSavedResumes: (savedResumes) => set({ savedResumes: normalizeSavedResumes(savedResumes) }),
-  saveCurrentResume: async () => {
-    const state = get();
-    const resume = state.resumeGeneratorState.generatedResume;
-    if (!resume) return;
-    const saved = {
-      ...generatedToSavedResume(resume),
-      isSaved: true,
-      updatedAt: new Date().toISOString(),
-    };
-    const existing = state.savedResumes.findIndex((r) => r.id === saved.id);
-    const updated = [...state.savedResumes];
-    if (existing >= 0) {
-      updated[existing] = saved;
-    } else {
-      updated.unshift(saved);
-    }
-    set({ savedResumes: updated });
-    try {
-      await invoke("save_resumes", { data: updated });
-    } catch (err) {
-      console.error("保存简历失败:", err);
-    }
-  },
-  loadSavedResume: (resume) =>
-    set((state) => ({
-      resumeGeneratorState: {
-        ...state.resumeGeneratorState,
-        generatedResume: null,
-        selectedDirection: resume.jobDirection,
-        selectedProjects: resume.experiences.map((e) => e.projectId),
-      },
-    })),
   deleteSavedResume: async (id) => {
     const state = get();
     const updated = state.savedResumes.filter((r) => r.id !== id);
     set({ savedResumes: updated });
-    if (state.resumeGeneratorState.generatedResume?.id === id) {
-      set((s) => ({
-        resumeGeneratorState: {
-          ...s.resumeGeneratorState,
-          generatedResume: null,
-        },
-      }));
-    }
     try {
       await invoke("save_resumes", { data: updated });
     } catch (err) {
       console.error("删除简历失败:", err);
     }
   },
-  setResumeGeneratorData: (data) =>
-    set((state) => ({
-      resumeGeneratorState: { ...state.resumeGeneratorState, data },
-    })),
-  setGeneratedResume: (generatedResume) =>
-    set((state) => ({
-      resumeGeneratorState: {
-        ...state.resumeGeneratorState,
-        generatedResume,
-      },
-    })),
   setResumeGeneratorDirection: (selectedDirection) =>
     set((state) => ({
       resumeGeneratorState: {
@@ -340,15 +270,6 @@ export const useResumeStore = create<ResumeState>()((set, get) => ({
     set((state) => ({
       resumeGeneratorState: { ...state.resumeGeneratorState, isOpen },
     })),
-  setResumeGeneratorAnalyzing: (isAnalyzing) =>
-    set((state) => ({
-      resumeGeneratorState: {
-        ...state.resumeGeneratorState,
-        isAnalyzing,
-      },
-    })),
-  clearResumeGeneratorState: () =>
-    set({ resumeGeneratorState: INITIAL_STATE }),
 
   // ============== 项目背景知识 ==============
   loadAllKnowledgeFromDisk: async (resolveName) => {
@@ -447,6 +368,9 @@ export const useResumeStore = create<ResumeState>()((set, get) => ({
             ...cur,
             status: error ? "error" : "done",
             error,
+            // Run 结束后结果已落盘（由 KnowledgePanel 的 refreshRuns 按需读取），
+            // 释放全局 Zustand 中常驻的大体积 AgentRunRecord 事件轨迹，避免全局内存持续累积。
+            run: undefined,
           },
         },
       };

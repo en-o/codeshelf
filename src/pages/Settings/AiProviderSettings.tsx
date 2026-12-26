@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import { migrateChatHistoryDir } from "@/services/chat";
 import type { AiProviderConfig, AiModelConfig } from "@/types";
 
@@ -503,7 +504,7 @@ export const AiProviderSettings = forwardRef<AiProviderSettingsHandle, AiProvide
       showToast("success", "会话历史目录已更新");
       setHistoryModalOpen(false);
     } catch (err) {
-      setHistoryState((prev) => ({ ...prev, error: err instanceof Error ? err.message : "迁移失败" }));
+      setHistoryState((prev) => ({ ...prev, error: errMsg(err, "迁移失败") }));
     } finally {
       setHistoryState((prev) => ({ ...prev, saving: false }));
     }

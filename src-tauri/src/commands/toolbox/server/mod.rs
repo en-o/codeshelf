@@ -12,7 +12,6 @@ use crate::error::AppResult;
 use crate::storage;
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
-use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -63,26 +62,7 @@ fn load_servers_from_file() -> AppResult<HashMap<String, ServerConfig>> {
 
     log::info!("加载服务配置: {:?}", path);
 
-    if !path.exists() {
-        log::info!("服务配置文件不存在，返回空列表");
-        return Ok(HashMap::new());
-    }
-
-    let content = fs::read_to_string(&path)
-        .map_err(|e| crate::error::AppError::from(format!("读取服务配置失败: {}", e)))?;
-
-    // 直接解析为服务配置数组
-    let servers_arr: Vec<ServerConfig> = match serde_json::from_str(&content) {
-        Ok(arr) => arr,
-        Err(e) => {
-            log::error!(
-                "解析服务配置 JSON 失败: {}，内容: {}",
-                e,
-                &content[..content.len().min(200)]
-            );
-            Vec::new()
-        }
-    };
+    let servers_arr: Vec<ServerConfig> = storage::load_json_or_default(&path, "服务配置")?;
 
     let mut servers = HashMap::new();
     for mut server in servers_arr {
@@ -96,40 +76,42 @@ fn load_servers_from_file() -> AppResult<HashMap<String, ServerConfig>> {
     Ok(servers)
 }
 
-/// 保存服务配置到文件
+/// 保存服务配置到文件（锁内仅做快照序列化，写盘放锁外执行）
 pub(super) async fn save_servers_to_file() -> AppResult<()> {
     let config = storage::get_storage_config()?;
-
-    // 确保数据目录存在
     config.ensure_dirs()?;
 
-    let servers = SERVERS.lock().await;
-
-    // 直接序列化（serde 会自动用 camelCase）
-    let servers_data: Vec<&ServerConfig> = servers.values().collect();
-
-    let content = serde_json::to_string(&servers_data)
-        .map_err(|e| crate::error::AppError::from(format!("序列化服务配置失败: {}", e)))?;
+    let (content, count) = {
+        let servers = SERVERS.lock().await;
+        let servers_data: Vec<&ServerConfig> = servers.values().collect();
+        let content = serde_json::to_string(&servers_data)
+            .map_err(|e| crate::error::AppError::from(format!("序列化服务配置失败: {}", e)))?;
+        (content, servers.len())
+    };
 
     let path = config.server_configs_file();
     log::info!("保存服务配置到: {:?}", path);
 
-    crate::storage::write_atomic(&path, content)
+    tokio::task::spawn_blocking(move || crate::storage::write_atomic(&path, content))
+        .await
+        .map_err(|e| crate::error::AppError::from(format!("写入服务配置线程失败: {}", e)))?
         .map_err(|e| crate::error::AppError::from(format!("写入服务配置失败: {}", e)))?;
 
-    log::info!("服务配置保存成功，共 {} 个服务", servers.len());
+    log::info!("服务配置保存成功，共 {} 个服务", count);
     Ok(())
 }
 
-/// 服务控制器
+/// 服务控制器（基于 Notify 事件唤醒，替代 20ms 忙轮询）
 pub(super) struct ServerController {
     stop: AtomicBool,
+    stop_notify: tokio::sync::Notify,
 }
 
 impl ServerController {
     pub(super) fn new() -> Self {
         Self {
             stop: AtomicBool::new(false),
+            stop_notify: tokio::sync::Notify::new(),
         }
     }
 
@@ -139,5 +121,16 @@ impl ServerController {
 
     pub(super) fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.stop_notify.notify_waiters();
+    }
+
+    pub(super) async fn wait_stopped(&self) {
+        while !self.is_stopped() {
+            let notified = self.stop_notify.notified();
+            if self.is_stopped() {
+                break;
+            }
+            notified.await;
+        }
     }
 }

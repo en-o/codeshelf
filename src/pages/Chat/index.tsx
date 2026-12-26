@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Trash2 } from "lucide-react";
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
@@ -7,6 +8,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useProjectsStore } from "@/stores/projectsStore";
 import { useEditorsStore } from "@/stores/editorsStore";
 import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import { useConfirm } from "@/components/common";
 import {
   createChatSession,
@@ -46,9 +48,22 @@ import {
 } from "./utils/chatHelpers";
 
 export function ChatPage() {
-  const { aiProviders, ensureAiDefaultProvider, saveAiProviders } = useAiProvidersStore();
-  const { setCurrentPage, chatNavigateSessionId, clearChatNavigateSession } = useUiStore();
-  const { sidebarCollapsed, setSidebarCollapsed } = useSettingsStore();
+  const { aiProviders, ensureAiDefaultProvider, saveAiProviders } = useAiProvidersStore(
+    useShallow((s) => ({
+      aiProviders: s.aiProviders,
+      ensureAiDefaultProvider: s.ensureAiDefaultProvider,
+      saveAiProviders: s.saveAiProviders,
+    }))
+  );
+  const { setCurrentPage, chatNavigateSessionId, clearChatNavigateSession } = useUiStore(
+    useShallow((s) => ({
+      setCurrentPage: s.setCurrentPage,
+      chatNavigateSessionId: s.chatNavigateSessionId,
+      clearChatNavigateSession: s.clearChatNavigateSession,
+    }))
+  );
+  const sidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useSettingsStore((s) => s.setSidebarCollapsed);
   const projects = useProjectsStore((s) => s.projects);
   const editors = useEditorsStore((s) => s.editors);
 
@@ -425,7 +440,7 @@ export function ChatPage() {
       setActiveSessionId(copy.id);
       showToast("success", "导入成功", existing ? "已作为独立会话导入，未改动现有会话" : undefined);
     } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "导入失败");
+      showToast("error", errMsg(err, "导入失败"));
     }
   }
 
@@ -585,7 +600,7 @@ export function ChatPage() {
       await persistSession(next);
       showToast("success", `已压缩到 ${res.version}（覆盖 ${res.sourceMessageCount} 条早期消息）`);
     } catch (err) {
-      showToast("error", err instanceof Error ? err.message : "压缩失败");
+      showToast("error", errMsg(err, "压缩失败"));
     } finally {
       setLoading(false);
     }

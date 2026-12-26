@@ -303,18 +303,6 @@ async createProject(input: CreateProjectInput) : Promise<Result<Project, string>
     else return { status: "error", error: e  as any };
 }
 },
-/**
- * 只凭一个路径添加项目：拖拽、命令行 `--add-project`、文件管理器右键共用。
- * 名字从目录名推导，标签留空，用户之后自己补。
- */
-async addProjectByPath(path: string) : Promise<Result<AddProjectByPathResult, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("add_project_by_path", { path }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async getShellContextMenuState() : Promise<Result<ShellContextMenuState, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_shell_context_menu_state") };
@@ -924,7 +912,7 @@ async killProcess(pid: number, force: boolean | null) : Promise<Result<null, str
 }
 },
 /**
- * 获取系统资源使用情况
+ * 获取系统资源使用情况（复用全局 System + 局部刷新内存与进程数）
  */
 async getSystemStats() : Promise<Result<SystemStats, string>> {
     try {
@@ -2241,14 +2229,6 @@ async chatStream(request: ChatStreamRequest) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async chatComplete(request: ChatStreamRequest) : Promise<Result<string, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("chat_complete", { request }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async chatCancel(requestId: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("chat_cancel", { requestId }) };
@@ -2380,14 +2360,6 @@ async fetchApiDocumentUrl(url: string) : Promise<Result<string, string>> {
 async getStartupStatus() : Promise<Result<StartupStatus, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_startup_status") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async listDataBackups() : Promise<Result<string[], string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("list_data_backups") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2737,14 +2709,6 @@ async getNotifications() : Promise<Result<Notification[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async saveNotifications(notifications: Notification[]) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("save_notifications", { notifications }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async addNotification(input: NotificationInput) : Promise<Result<Notification[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("add_notification", { input }) };
@@ -2880,25 +2844,9 @@ async exportResumeDocx(resume: JsonValue, filePath: string) : Promise<Result<str
     else return { status: "error", error: e  as any };
 }
 },
-async llmProxyRequest(request: LlmProxyRequest) : Promise<Result<LlmProxyResponse, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("llm_proxy_request", { request }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async runResumeDeepAgent(request: RunResumeDeepAgentRequest) : Promise<Result<JsonValue, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("run_resume_deep_agent", { request }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-async generateResumeFromKnowledge(request: GenerateResumeFromKnowledgeRequest) : Promise<Result<JsonValue, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("generate_resume_from_knowledge", { request }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3028,11 +2976,6 @@ async unregisterAllGlobalShortcuts() : Promise<Result<null, string>> {
 
 /** user-defined types **/
 
-/**
- * 只给了路径时的添加结果。`created = false` 表示书架里已有，
- * 前端据此提示「已在书架中」并定位过去，而不是报错。
- */
-export type AddProjectByPathResult = { project: Project; created: boolean }
 export type AiModelConfig = { id: string; model: string; enabled: boolean; isDefault: boolean; thinking: boolean; stream?: boolean; vision?: boolean }
 export type AiProviderConfig = { id: string; name: string; providerType: string; presetKey: string | null; baseUrl: string; apiKey: string | null; enabled: boolean; isDefaultProvider: boolean; models: AiModelConfig[] }
 /**
@@ -3588,7 +3531,6 @@ exposeLan?: boolean | null }
  */
 export type ForwardStats = { ruleId: string; connections: number; bytesIn: number; bytesOut: number }
 export type GenerateResumeFragmentRequest = { requestId: string; provider: AiProviderConfig; jobDirection: NodeJobDirection; jdKeywords: string[]; tone: NodeTone; knowledgeDocs: KnowledgeInput[]; fragment: JsonValue }
-export type GenerateResumeFromKnowledgeRequest = { requestId: string; provider: AiProviderConfig; jobDirection: NodeJobDirection; jdKeywords: string[]; tone: NodeTone; knowledgeDocs: KnowledgeInput[]; promptConfig?: JsonValue | null }
 export type GitRepo = { path: string; name: string }
 export type GitStatus = { branch: string; is_clean: boolean; staged: string[]; unstaged: string[]; untracked: string[]; conflicted: string[]; ahead: number; behind: number; 
 /**
@@ -3630,9 +3572,6 @@ lastModified: string | null;
  * 大于 0 意味着两边都有数据，迁移只会补齐缺失的部分，不会覆盖。
  */
 conflictingFiles: number }
-export type LlmProxyHeader = { name: string; value: string }
-export type LlmProxyRequest = { method: string; url: string; headers: LlmProxyHeader[]; body: string | null }
-export type LlmProxyResponse = { status: number; status_text: string; headers: LlmProxyHeader[]; body: string }
 /**
  * 本机诊断结果。
  */

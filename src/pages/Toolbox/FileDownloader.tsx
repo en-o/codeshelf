@@ -13,8 +13,10 @@ import {
   Clock,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ToolPanelHeader } from "./index";
-import { Input, Button } from "@/components/ui";
+import { ToolPanelHeader } from "./ToolPanelHeader";
+import { usePolling } from "@/hooks/usePolling";
+import { Input, Button, showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import { LoadingSpinner } from "@/components/common";
 import {
   startDownload,
@@ -42,14 +44,14 @@ export function FileDownloader({ onBack }: FileDownloaderProps) {
   const [loading, setLoading] = useState(true);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<{taskId: string; fileName: string} | null>(null);
 
-  // 加载下载任务
+  // 仅当存在进行中的下载任务时按 1s 轮询（带防重叠 + document.hidden 守卫）
+  const hasActiveDownload = tasks.some(
+    (t) => t.status === "downloading" || t.status === "pending",
+  );
   useEffect(() => {
     loadTasks();
-    // 定时刷新任务状态
-    // 窗口隐藏（最小化/托盘）时暂停轮询，避免后台空转 IPC
-    const interval = setInterval(() => { if (!document.hidden) loadTasks(); }, 1000);
-    return () => clearInterval(interval);
   }, []);
+  usePolling(loadTasks, 1000, hasActiveDownload);
 
   async function loadTasks() {
     try {
@@ -93,7 +95,7 @@ export function FileDownloader({ onBack }: FileDownloaderProps) {
       loadTasks();
     } catch (error) {
       console.error("添加下载任务失败:", error);
-      alert(`添加下载任务失败: ${error}`);
+      showToast("error", "添加下载任务失败", errMsg(error));
     }
   }
 

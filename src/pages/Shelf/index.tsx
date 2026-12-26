@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ProjectCard, ScanResultDialog, ProjectDetailPanel, AddProjectDialog, AddCategoryDialog, CategorySelector, LabelSelector } from "@/components/project";
-import { ResumeGenerator } from "../Toolbox/ResumeGenerator";
 import { FloatingCategoryBall, showToast } from "@/components/ui";
 import { MoreVertical, Plus, CheckSquare, Square, Trash2, Tag, Bookmark, ChevronLeft, ChevronRight } from "lucide-react";
 import { useProjectsStore } from "@/stores/projectsStore";
@@ -8,11 +8,16 @@ import { useUiStore } from "@/stores/uiStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { Project, GitRepo, GitStatus } from "@/types";
 import { getProjects, addProject, removeProject, updateProject } from "@/services/db";
-import { scanDirectory, getGitStatus } from "@/services/git";
+import { scanDirectory } from "@/services/git";
+import { getCachedProjectGitSummary } from "@/services/git/gitStatusCache";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Dropdown, FilterPopover } from "@/components/ui";
 import { MacWindowControls } from "@/components/layout/MacWindowControls";
 import { errMsg } from "@/utils/errMsg";
+
+const ResumeGenerator = lazy(() =>
+  import("../Toolbox/ResumeGenerator").then((m) => ({ default: m.ResumeGenerator }))
+);
 
 export function ShelfPage() {
   const {
@@ -23,8 +28,19 @@ export function ShelfPage() {
     markProjectDirty,
     selectedProjectId,
     setSelectedProjectId,
-  } = useProjectsStore();
-  const { searchQuery, setSearchQuery } = useUiStore();
+  } = useProjectsStore(
+    useShallow((s) => ({
+      projects: s.projects,
+      setProjects: s.setProjects,
+      categories: s.categories,
+      labels: s.labels,
+      markProjectDirty: s.markProjectDirty,
+      selectedProjectId: s.selectedProjectId,
+      setSelectedProjectId: s.setSelectedProjectId,
+    }))
+  );
+  const searchQuery = useUiStore((s) => s.searchQuery);
+  const setSearchQuery = useUiStore((s) => s.setSearchQuery);
   const scanDepth = useSettingsStore((s) => s.scanDepth);
   const [loading, setLoading] = useState(true);
   const [scanResults, setScanResults] = useState<GitRepo[] | null>(null);
@@ -36,7 +52,8 @@ export function ShelfPage() {
   const [addProjectInitialPath, setAddProjectInitialPath] = useState<string | null>(null);
   const [showAddCategoryDialog, setShowAddCategoryDialog] = useState(false);
   const [showFloatingBall, setShowFloatingBall] = useState(false);
-  const { sidebarCollapsed, setSidebarCollapsed } = useSettingsStore();
+  const sidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useSettingsStore((s) => s.setSidebarCollapsed);
   const categoryBarRef = useRef<HTMLDivElement>(null);
   const catListRef = useRef<HTMLDivElement>(null);
   const [catScrollState, setCatScrollState] = useState({ left: false, right: false });
@@ -147,14 +164,14 @@ export function ShelfPage() {
     }
   }
 
-  // 加载所有项目的 git 状态
+  // 复用共享 TTL + 并发限流缓存，避免开启「只看有修改」时与卡片重复并发拉起 N 个 git 子进程
   async function loadAllGitStatus() {
     const statusMap: Record<string, GitStatus> = {};
     const failed = new Set<string>();
     await Promise.all(
       projects.map(async (project) => {
         try {
-          const status = await getGitStatus(project.path);
+          const { status } = await getCachedProjectGitSummary(project.path);
           statusMap[project.id] = status;
         } catch (error) {
           console.error(`Failed to get git status for ${project.name}:`, error);
@@ -185,7 +202,10 @@ export function ShelfPage() {
   }, []);
 
   // Extract unique categories (tags) from projects and stored categories
-  const categories = Array.from(new Set([...storedCategories, ...projects.flatMap(p => p.tags)]));
+  const categories = useMemo(
+    () => Array.from(new Set([...storedCategories, ...projects.flatMap((p) => p.tags)])),
+    [storedCategories, projects]
+  );
   const activeCat = selectedTags.length === 0 ? "全部" : selectedTags[0];
 
   // 分类栏滚动检测
@@ -219,10 +239,10 @@ export function ShelfPage() {
   };
 
   // 收集所有可用的标签（从 store 和项目中）
-  const allLabels = Array.from(new Set([
-    ...storedLabels,
-    ...projects.flatMap(p => p.labels || [])
-  ]));
+  const allLabels = useMemo(
+    () => Array.from(new Set([...storedLabels, ...projects.flatMap((p) => p.labels || [])])),
+    [storedLabels, projects]
+  );
 
   async function loadProjects() {
     try {
@@ -461,44 +481,42 @@ export function ShelfPage() {
     }
   }
 
-  // Filter projects
-  const filteredProjects = projects.filter((p) => {
-    const matchesSearch =
-      p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.path.toLowerCase().includes(searchQuery.toLowerCase());
-    if (!matchesSearch) return false;
+  // Filter & sort projects (memoized)
+  const sortedProjects = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    const filtered = projects.filter((p) => {
+      const matchesSearch =
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.path.toLowerCase().includes(q);
+      if (!matchesSearch) return false;
 
-    if (activeCat !== "全部" && !p.tags.includes(activeCat)) return false;
-    if (onlyStarred && !p.isFavorite) return false;
+      if (activeCat !== "全部" && !p.tags.includes(activeCat)) return false;
+      if (onlyStarred && !p.isFavorite) return false;
 
-    // onlyModified 筛选：检查项目是否有未提交的修改
-    if (onlyModified) {
-      const status = gitStatusMap[p.id];
-      // 状态未知（读取失败或仍在加载）时**保留**该项目：
-      // 隐藏等于替用户断言"它没有修改"，而我们根本不知道。
-      // 卡片本身会显示「状态未知 / 读取中…」，不会被静默误分类。
-      if (!status) return true;
-      if (gitErrorIds.has(p.id)) return true;
-      // 只显示有修改的项目
-      if (status.isClean) return false;
-    }
-
-    // 标签筛选：项目需要包含任一选中的标签（OR 逻辑）
-    if (selectedLabelFilters.length > 0) {
-      const projectLabels = p.labels || [];
-      if (!selectedLabelFilters.some(label => projectLabels.includes(label))) {
-        return false;
+      if (onlyModified) {
+        const status = gitStatusMap[p.id];
+        if (!status) return true;
+        if (gitErrorIds.has(p.id)) return true;
+        if (status.isClean) return false;
       }
-    }
 
-    return true;
-  });
+      if (selectedLabelFilters.length > 0) {
+        const projectLabels = p.labels || [];
+        if (!selectedLabelFilters.some((label) => projectLabels.includes(label))) {
+          return false;
+        }
+      }
 
-  const sortedProjects = [...filteredProjects].sort((a, b) => {
-    if (a.isFavorite && !b.isFavorite) return -1;
-    if (!a.isFavorite && b.isFavorite) return 1;
-    return a.name.localeCompare(b.name);
-  });
+      return true;
+    });
+
+    return filtered.sort((a, b) => {
+      if (a.isFavorite && !b.isFavorite) return -1;
+      if (!a.isFavorite && b.isFavorite) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [projects, searchQuery, activeCat, onlyStarred, onlyModified, gitStatusMap, gitErrorIds, selectedLabelFilters]);
 
   return (
     <div className="flex flex-col min-h-full">
@@ -938,7 +956,15 @@ export function ShelfPage() {
             transition: '0.25s ease',
           }}
         >
-          <ResumeGenerator onBack={() => setShowResumeGenerator(false)} />
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-sm text-gray-400">
+                加载简历生成器...
+              </div>
+            }
+          >
+            <ResumeGenerator onBack={() => setShowResumeGenerator(false)} />
+          </Suspense>
         </div>
       )}
     </div>

@@ -76,6 +76,26 @@ pub fn kill_tree(pid: u32) {
     }
 }
 
+/// 异步上下文专用的进程树回收：避免在 Tokio 工作线程上 `std::thread::sleep(300ms)` 或同步阻塞 `taskkill`。
+pub async fn kill_tree_async(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = tokio::task::spawn_blocking(move || kill_tree(pid)).await;
+    }
+
+    #[cfg(unix)]
+    {
+        unsafe {
+            libc_kill(-(pid as i32), 15);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        unsafe {
+            libc_kill(-(pid as i32), 9);
+            libc_kill(pid as i32, 9);
+        }
+    }
+}
+
 #[cfg(unix)]
 extern "C" {
     #[link_name = "kill"]

@@ -67,7 +67,14 @@ async function refreshMaximized() {
 function bindResizeOnce() {
   if (resizeBound || typeof window === "undefined") return;
   resizeBound = true;
-  window.addEventListener("resize", () => void refreshMaximized());
+  let timer: number | null = null;
+  window.addEventListener("resize", () => {
+    if (timer !== null) window.clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      timer = null;
+      void refreshMaximized();
+    }, 120);
+  });
 }
 
 export function MacWindowControls() {

@@ -19,7 +19,6 @@
 
 use crate::error::AppResult;
 use std::collections::{HashMap, HashSet};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use sqlx::Acquire;
@@ -98,28 +97,7 @@ pub struct ProjectInfo {
 // ============== 工具函数 ==============
 
 fn run_git_command(path: &str, args: &[&str]) -> AppResult<String> {
-    #[cfg(target_os = "windows")]
-    let output = Command::new("git")
-        .args(["-C", path])
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| crate::error::AppError::from(e.to_string()))?;
-
-    #[cfg(not(target_os = "windows"))]
-    let output = Command::new("git")
-        .args(["-C", path])
-        .args(args)
-        .output()
-        .map_err(|e| crate::error::AppError::from(e.to_string()))?;
-
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    } else {
-        Err(crate::error::AppError::from(
-            String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        ))
-    }
+    crate::commands::git::run_git_command(path, args)
 }
 
 fn get_current_time() -> String {
@@ -599,19 +577,26 @@ pub async fn refresh_dirty_stats(projects: Vec<ProjectInfo>) -> AppResult<Cached
         return read_dashboard().await;
     }
 
-    // 并行跑 git
+    // 限流并行跑 git（最多 6 路并发），避免 50-100 个项目同时拉起上百个 git 子进程打爆 CPU/IO
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
     let mut handles = Vec::new();
     for project in projects_to_update {
+        let sem = sem.clone();
         let name = project.name.clone();
         let path = project.path.clone();
-        let handle = task::spawn_blocking(move || (path.clone(), analyze_project(name, path)));
+        let handle = tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await.ok()?;
+            task::spawn_blocking(move || (path.clone(), analyze_project(name, path)))
+                .await
+                .ok()
+        });
         handles.push(handle);
     }
 
     // 收集结果并写入
     let mut cleared_paths: Vec<String> = Vec::new();
     for handle in handles {
-        if let Ok((path, result)) = handle.await {
+        if let Ok(Some((path, result))) = handle.await {
             match result {
                 Ok(stats) => {
                     write_project_stats(&path, &stats).await?;
@@ -657,17 +642,24 @@ pub async fn refresh_dashboard_stats(projects: Vec<ProjectInfo>) -> AppResult<Ca
         return Ok(empty);
     }
 
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
     let mut handles = Vec::new();
     for project in &projects {
+        let sem = sem.clone();
         let name = project.name.clone();
         let path = project.path.clone();
-        let handle = task::spawn_blocking(move || (path.clone(), analyze_project(name, path)));
+        let handle = tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await.ok()?;
+            task::spawn_blocking(move || (path.clone(), analyze_project(name, path)))
+                .await
+                .ok()
+        });
         handles.push(handle);
     }
 
     let mut cleared_paths: Vec<String> = Vec::new();
     for handle in handles {
-        if let Ok((path, result)) = handle.await {
+        if let Ok(Some((path, result))) = handle.await {
             match result {
                 Ok(stats) => {
                     write_project_stats(&path, &stats).await?;
@@ -696,7 +688,7 @@ pub async fn refresh_dashboard_stats(projects: Vec<ProjectInfo>) -> AppResult<Ca
 #[specta::specta]
 pub async fn init_stats_cache(projects: Vec<ProjectInfo>) -> AppResult<CachedDashboardData> {
     let now = get_current_timestamp();
-    let all = read_all_project_stats().await?;
+    let mut all = read_all_project_stats().await?;
 
     let has_valid_cache = !all.is_empty()
         && all
@@ -715,7 +707,7 @@ pub async fn init_stats_cache(projects: Vec<ProjectInfo>) -> AppResult<CachedDas
             write_dirty(path).await?;
         }
 
-        // 删除项目 → 从 sqlite 移除
+        // 删除项目 → 从 sqlite 和内存映射同步移除，省去第二次全表读取
         for path in cached_paths.difference(&current_paths) {
             sqlx::query("DELETE FROM project_stats WHERE project_path = ?")
                 .bind(path)
@@ -724,10 +716,10 @@ pub async fn init_stats_cache(projects: Vec<ProjectInfo>) -> AppResult<CachedDas
                 .map_err(|e| {
                     crate::error::AppError::from(format!("清理过期 project_stats 失败: {}", e))
                 })?;
+            all.remove(path);
         }
 
-        let refreshed = read_all_project_stats().await?;
-        let dashboard = aggregate_dashboard(&refreshed, projects.len() as u32);
+        let dashboard = aggregate_dashboard(&all, projects.len() as u32);
         write_dashboard(&dashboard).await?;
         return Ok(dashboard);
     }

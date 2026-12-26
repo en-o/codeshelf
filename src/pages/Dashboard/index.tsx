@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   FolderGit2,
   GitCommit,
@@ -25,7 +25,8 @@ import type { DashboardStats, DailyActivity } from "@/types";
 
 export function DashboardPage() {
   const projects = useProjectsStore((s) => s.projects);
-  const { sidebarCollapsed, setSidebarCollapsed } = useSettingsStore();
+  const sidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useSettingsStore((s) => s.setSidebarCollapsed);
   const [stats, setStats] = useState<DashboardStats>({
     totalProjects: 0,
     todayCommits: 0,
@@ -38,20 +39,29 @@ export function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [initialized, setInitialized] = useState(false);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const prevProjectsLenRef = useRef<number | null>(null);
 
   // Get project infos for API calls
   const getProjectInfos = useCallback(() => {
-    return projects.map(p => ({ id: p.id, name: p.name, path: p.path }));
-  }, [projects]);
+    return projectsRef.current.map(p => ({ id: p.id, name: p.name, path: p.path }));
+  }, []);
 
   // Initialize stats on mount
   useEffect(() => {
     initializeStats();
   }, []);
 
-  // Check for dirty stats when projects change
+  // 仅当初始化后项目数量真正发生变化时再触发脏统计检查，避免挂载首次与 initializeStats 重复跑两次
   useEffect(() => {
-    if (initialized && projects.length > 0) {
+    if (!initialized) return;
+    if (prevProjectsLenRef.current === null) {
+      prevProjectsLenRef.current = projects.length;
+      return;
+    }
+    if (prevProjectsLenRef.current !== projects.length && projects.length > 0) {
+      prevProjectsLenRef.current = projects.length;
       checkAndRefreshDirtyStats();
     }
   }, [projects.length, initialized]);

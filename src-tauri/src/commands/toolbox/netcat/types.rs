@@ -1,7 +1,7 @@
 // Netcat 工具类型定义
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{mpsc, RwLock};
 
@@ -260,10 +260,20 @@ pub enum NetcatEvent {
     },
 }
 
+/// 会话消息条数上限
+pub const MAX_SESSION_MESSAGES: usize = 1000;
+/// 会话消息总字节上限（16MB）：防止 1000 条 64KB 二进制包 Hex 编码后撑爆近 200MB/会话
+pub const MAX_SESSION_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+/// 单条消息前端展示字符串上限（64K 字符；完整原始字节数仍保留在 `size` 字段）
+pub const MAX_MESSAGE_DISPLAY_CHARS: usize = 65_536;
+/// UDP 服务端无连接客户端表上限，防止海量源端口导致 HashMap 无限增长
+pub const MAX_UDP_CLIENTS: usize = 512;
+
 /// 内部会话状态
 pub struct SessionState {
     pub session: NetcatSession,
-    pub messages: Vec<NetcatMessage>,
+    pub messages: VecDeque<NetcatMessage>,
+    pub messages_bytes: usize,
     pub clients: HashMap<String, ConnectedClient>,
     pub shutdown_tx: Option<mpsc::Sender<()>>,
     /// 主任务句柄，用于强制终止
@@ -274,11 +284,132 @@ impl SessionState {
     pub fn new(session: NetcatSession) -> Self {
         Self {
             session,
-            messages: Vec::new(),
+            messages: VecDeque::new(),
+            messages_bytes: 0,
             clients: HashMap::new(),
             shutdown_tx: None,
             task_handle: None,
         }
+    }
+
+    /// 按条数 + 总字节双上限入队（O(1) 弹出队首），避免高吞吐下 OOM 或 `Vec::remove(0)` 退化。
+    pub fn push_message(&mut self, mut message: NetcatMessage) -> NetcatMessage {
+        if message.data.len() > MAX_MESSAGE_DISPLAY_CHARS {
+            let mut preview: String = message.data.chars().take(MAX_MESSAGE_DISPLAY_CHARS).collect();
+            if preview.len() < message.data.len() {
+                preview.push_str("\n…[内容过长已截断]");
+                message.data = preview;
+            }
+        }
+        let msg_bytes = message.data.len();
+        self.messages_bytes = self.messages_bytes.saturating_add(msg_bytes);
+        self.messages.push_back(message.clone());
+
+        while self.messages.len() > MAX_SESSION_MESSAGES
+            || (self.messages_bytes > MAX_SESSION_MESSAGE_BYTES && self.messages.len() > 1)
+        {
+            if let Some(evicted) = self.messages.pop_front() {
+                self.messages_bytes = self.messages_bytes.saturating_sub(evicted.data.len());
+            } else {
+                break;
+            }
+        }
+        message
+    }
+
+    pub fn clear_messages(&mut self) {
+        self.messages.clear();
+        self.messages_bytes = 0;
+    }
+
+    /// 淘汰最久不活跃的 UDP 虚拟客户端，控制表大小上限。
+    pub fn evict_stale_udp_clients(&mut self) {
+        while self.clients.len() >= MAX_UDP_CLIENTS {
+            let oldest_id = self
+                .clients
+                .iter()
+                .min_by_key(|(_, c)| c.last_activity)
+                .map(|(k, _)| k.clone());
+            if let Some(id) = oldest_id {
+                self.clients.remove(&id);
+            } else {
+                break;
+            }
+        }
+        self.session.client_count = self.clients.len() as u32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_session() -> NetcatSession {
+        NetcatSession {
+            id: "s1".to_string(),
+            name: "test".to_string(),
+            protocol: Protocol::Tcp,
+            mode: SessionMode::Client,
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+            status: SessionStatus::Connected,
+            created_at: 0,
+            connected_at: None,
+            last_activity: None,
+            bytes_sent: 0,
+            bytes_received: 0,
+            message_count: 0,
+            client_count: 0,
+            error_message: None,
+            local_addr: None,
+            auto_reconnect: false,
+            timeout_ms: 5000,
+            auto_send: AutoSendConfig::default(),
+        }
+    }
+
+    #[test]
+    fn push_message_enforces_byte_and_count_budgets() {
+        let mut state = SessionState::new(make_session());
+        let big = "a".repeat(40_000);
+        for i in 0..600 {
+            state.push_message(NetcatMessage {
+                id: format!("m-{i}"),
+                session_id: "s1".to_string(),
+                direction: MessageDirection::Received,
+                data: big.clone(),
+                format: DataFormat::Text,
+                size: big.len(),
+                timestamp: i as u64,
+                client_id: None,
+                client_addr: None,
+            });
+        }
+        assert!(state.messages.len() <= MAX_SESSION_MESSAGES);
+        assert!(state.messages_bytes <= MAX_SESSION_MESSAGE_BYTES);
+        assert!(state.messages.back().unwrap().id == "m-599");
+    }
+
+    #[test]
+    fn evict_stale_udp_clients_caps_map() {
+        let mut state = SessionState::new(make_session());
+        for i in 0..(MAX_UDP_CLIENTS + 20) {
+            state.evict_stale_udp_clients();
+            let id = format!("udp-{i}");
+            state.clients.insert(
+                id.clone(),
+                ConnectedClient {
+                    id,
+                    addr: format!("127.0.0.1:{}", 10000 + i),
+                    connected_at: i as u64,
+                    last_activity: i as u64,
+                    bytes_sent: 0,
+                    bytes_received: 1,
+                },
+            );
+        }
+        assert!(state.clients.len() <= MAX_UDP_CLIENTS);
+        assert!(!state.clients.contains_key("udp-0"));
     }
 }
 

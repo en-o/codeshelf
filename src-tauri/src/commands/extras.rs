@@ -157,7 +157,7 @@ fn ensure_skills_dir() -> AppResult<std::path::PathBuf> {
         for (fname, body) in bundled_skills() {
             let p = dir.join(fname);
             if !p.exists() {
-                let _ = fs::write(&p, body);
+                let _ = crate::storage::write_atomic(&p, body);
             }
         }
     }

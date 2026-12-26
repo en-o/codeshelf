@@ -179,9 +179,10 @@ mod win {
             .recv()
             .map_err(|_| "获取钩子线程 ID 失败".to_string())?;
 
-        // 异步分发任务：从 channel 读取 binding id，通过 Tauri 事件发送到前端
+        // 独立轻量线程转发事件：不要在 Tokio 异步任务里调用同步阻塞的 `receiver.recv()`，
+        // 否则会在应用整个生命周期永久占死 1 个 Tokio 异步工作线程。
         let app = app_handle.clone();
-        tauri::async_runtime::spawn(async move {
+        std::thread::spawn(move || {
             while let Ok(id) = receiver.recv() {
                 let _ = tauri::Emitter::emit(&app, "global-shortcut-event", &id);
             }

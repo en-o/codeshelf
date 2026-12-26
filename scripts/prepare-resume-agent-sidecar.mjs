@@ -169,6 +169,7 @@ async function bundleAgent() {
     entryPoints: [entryFile],
     outfile: agentOutFile,
     bundle: true,
+    minify: true,
     format: "cjs",
     platform: "node",
     target: "node20",

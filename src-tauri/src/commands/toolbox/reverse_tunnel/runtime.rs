@@ -48,7 +48,16 @@ impl client::Handler for ReverseClient {
         let local_host = self.local_host.clone();
         let local_port = self.local_port;
         let controller = self.controller.clone();
+        let Ok(permit) = self.conn_semaphore.clone().try_acquire_owned() else {
+            log::warn!(
+                "内网穿透并发连接数已达上限（64），拒绝新入站连接 ({}:{})",
+                local_host,
+                local_port
+            );
+            return Ok(());
+        };
         tokio::spawn(async move {
+            let _permit = permit;
             handle_forwarded_channel(channel, local_host, local_port, controller).await;
         });
         Ok(())
@@ -66,16 +75,25 @@ async fn handle_forwarded_channel(
         return;
     }
 
-    // 拨号本地服务
-    let mut local = match tokio::net::TcpStream::connect((local_host.as_str(), local_port)).await {
-        Ok(s) => s,
-        Err(e) => {
+    // 拨号本地服务（带 10s 超时，防止半开/挂起本地服务无限占住连接名额）
+    let mut local = match timeout(
+        Duration::from_secs(10),
+        tokio::net::TcpStream::connect((local_host.as_str(), local_port)),
+    )
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
             log::debug!(
                 "内网穿透：连接本地 {}:{} 失败: {}",
                 local_host,
                 local_port,
                 e
             );
+            return;
+        }
+        Err(_) => {
+            log::debug!("内网穿透：连接本地 {}:{} 超时（10s）", local_host, local_port);
             return;
         }
     };

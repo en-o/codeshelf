@@ -589,12 +589,6 @@ pub async fn clear_notifications() -> AppResult<()> {
     save_notifications_internal(&[]).await
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn save_notifications(notifications: Vec<Notification>) -> AppResult<()> {
-    save_notifications_internal(&notifications).await
-}
-
 // ============== 应用快捷键管理 ==============
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]

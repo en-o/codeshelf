@@ -160,7 +160,6 @@ pub async fn start_udp_session(
         let mut buffer = vec![0u8; 65535];
 
         loop {
-            // 检查 shutdown 标志
             if shutdown_flag_recv.load(Ordering::SeqCst) {
                 log::info!(
                     "Netcat UDP 接收任务收到停止信号: session={}",
@@ -169,42 +168,30 @@ pub async fn start_udp_session(
                 break;
             }
 
-            // 使用较短的超时 (100ms)
-            let recv_result = tokio::time::timeout(
-                std::time::Duration::from_millis(100),
-                socket_clone.recv_from(&mut buffer),
-            )
-            .await;
-
-            match recv_result {
-                Ok(Ok((n, addr))) => {
-                    let data = buffer[..n].to_vec();
-                    handle_received_data(
-                        &app_clone,
-                        &session_state_clone,
-                        data,
-                        addr.to_string(),
-                        mode_clone,
-                    )
-                    .await;
-                }
-                Ok(Err(e)) => {
-                    log::error!("UDP 接收失败: {}", e);
-                }
-                Err(_) => {
-                    // 超时是正常的，继续循环
-                    continue;
-                }
-            }
-
-            // 检查 shutdown channel
             tokio::select! {
                 biased;
                 _ = shutdown_rx.recv() => {
                     log::info!("Netcat UDP 接收任务收到 shutdown channel 信号: session={}", session_id_clone);
                     break;
                 }
-                else => {}
+                recv_result = socket_clone.recv_from(&mut buffer) => {
+                    match recv_result {
+                        Ok((n, addr)) => {
+                            let data = buffer[..n].to_vec();
+                            handle_received_data(
+                                &app_clone,
+                                &session_state_clone,
+                                data,
+                                addr.to_string(),
+                                mode_clone,
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            log::error!("UDP 接收失败: {}", e);
+                        }
+                    }
+                }
             }
         }
 
@@ -295,6 +282,7 @@ async fn handle_received_data(
         let client_id = if mode == SessionMode::Server {
             let client_id = format!("udp-{}", from_addr.replace([':', '.'], "-"));
             if !state.clients.contains_key(&client_id) {
+                state.evict_stale_udp_clients();
                 let client = ConnectedClient {
                     id: client_id.clone(),
                     addr: from_addr.clone(),
@@ -323,9 +311,10 @@ async fn handle_received_data(
             None
         };
 
-        let message = NetcatMessage {
+        let sid = state.session.id.clone();
+        let message = state.push_message(NetcatMessage {
             id: message_id,
-            session_id: state.session.id.clone(),
+            session_id: sid.clone(),
             direction: MessageDirection::Received,
             data: bytes_to_display_string(&data),
             format: DataFormat::Text,
@@ -333,16 +322,9 @@ async fn handle_received_data(
             timestamp: now,
             client_id,
             client_addr: Some(from_addr),
-        };
+        });
 
-        state.messages.push(message.clone());
-
-        // 限制消息历史
-        if state.messages.len() > 1000 {
-            state.messages.remove(0);
-        }
-
-        (state.session.id.clone(), message)
+        (sid, message)
     };
 
     // 发送事件

@@ -11,6 +11,7 @@ mod handlers;
 mod keyboard_hook;
 pub mod mcp_gateway;
 pub mod http_body;
+pub mod http_client;
 pub mod path_guard;
 pub mod process_guard;
 mod storage;

@@ -68,41 +68,39 @@ export async function compactMessages(params: {
 
   let summary = "";
   let error: string | null = null;
+  let resolveDone!: () => void;
+  const donePromise = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
 
+  // 单个监听器先注册就绪再发请求，并用 try/finally 保证任何异常都释放监听、不泄漏
   const unlisten = await listen<{ requestId: string; delta?: string; done: boolean; error?: string }>(
     "chat-stream",
     (event) => {
       if (event.payload.requestId !== requestId) return;
       if (event.payload.error) error = event.payload.error;
       if (event.payload.delta) summary += event.payload.delta;
+      if (event.payload.done || event.payload.error) {
+        resolveDone();
+      }
     },
   );
 
-  const donePromise = new Promise<void>((resolve) => {
-    const unlistenDone = listen<{ requestId: string; done: boolean; error?: string }>(
-      "chat-stream",
-      (event) => {
-        if (event.payload.requestId !== requestId) return;
-        if (event.payload.done || event.payload.error) {
-          resolve();
-          unlistenDone.then((fn) => fn()).catch(() => {});
-        }
-      },
-    );
-  });
+  try {
+    await chatStream({
+      requestId,
+      providerId: params.providerId,
+      model: params.model,
+      baseUrl: params.baseUrl,
+      apiKey: params.apiKey,
+      stream: true,
+      messages,
+    });
 
-  await chatStream({
-    requestId,
-    providerId: params.providerId,
-    model: params.model,
-    baseUrl: params.baseUrl,
-    apiKey: params.apiKey,
-    stream: true,
-    messages,
-  });
-
-  await donePromise;
-  unlisten();
+    await donePromise;
+  } finally {
+    unlisten();
+  }
   if (error) throw new Error(error);
   const summaryTrim = summary.trim();
   if (!summaryTrim) throw new Error("摘要为空");

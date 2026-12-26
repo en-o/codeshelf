@@ -109,12 +109,37 @@ export function GlobalProfileEditor({
       showToast("warning", "请选择图片文件");
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") updateBasic({ avatarUrl: reader.result });
+    // 等比缩放压缩头像至 <=512px JPEG，避免原始数 MB 图片直接塞进 localStorage 触发 QuotaExceededError
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const MAX_DIM = 512;
+        const scale = Math.min(1, MAX_DIM / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, width, height);
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+          updateBasic({ avatarUrl: dataUrl });
+        } else {
+          showToast("error", "浏览器不支持图片压缩");
+        }
+      } catch {
+        showToast("error", "头像处理失败");
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
     };
-    reader.onerror = () => showToast("error", "头像读取失败");
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      showToast("error", "头像读取失败");
+    };
+    img.src = objectUrl;
   };
 
   return (

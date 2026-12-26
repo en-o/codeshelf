@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { usePolling } from "@/hooks/usePolling";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import {
@@ -107,15 +108,12 @@ export function useDockerImageTool(options: UseDockerImageToolOptions = {}) {
     getCurrentPlatform().then(setPlatform).catch(() => setPlatform(""));
   }, []);
 
-  // Docker 状态自动刷新（每 3 秒拉一次容器/镜像列表，前提是 docker 可用）
-  useEffect(() => {
-    if (!status?.available) return;
-    const interval = setInterval(() => {
-      if (document.hidden) return;
-      refreshDockerLists({ silent: true }).catch(() => {});
-    }, 3000);
-    return () => clearInterval(interval);
-  }, [status?.available]);
+  // Docker 状态自动刷新（每 3 秒拉一次容器/镜像列表，带防重叠 + document.hidden 守卫）
+  usePolling(
+    () => refreshDockerLists({ silent: true }),
+    3000,
+    Boolean(status?.available),
+  );
 
   useEffect(() => {
     if (!options.initialProjectPath) return;

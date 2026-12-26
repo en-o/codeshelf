@@ -4,6 +4,7 @@ import { Plus, Play, Pencil, Trash2, Power, CheckCircle2, XCircle, Clock } from 
 import { MacWindowControls } from "@/components/layout/MacWindowControls";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { showToast } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import {
   listWorkflows,
   deleteWorkflow,
@@ -61,7 +62,13 @@ export function WorkflowsPage() {
   }
 
   async function handleDelete(w: Workflow) {
-    if (!confirm(`确认删除工作流「${w.name}」？`)) return;
+    const ok = await confirmDialog({
+      title: "删除工作流",
+      description: `确认删除工作流「${w.name}」？`,
+      variant: "danger",
+      confirmLabel: "删除",
+    });
+    if (!ok) return;
     try {
       await deleteWorkflow(w.id);
       refresh();

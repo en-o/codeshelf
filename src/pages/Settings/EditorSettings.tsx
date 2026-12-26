@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Plus, Trash2, FolderOpen, AlertCircle, Check, X, Star } from "lucide-react";
 import { useEditorsStore, type EditorConfig } from "@/stores/editorsStore";
+import { showToast } from "@/components/ui";
 import { open } from "@tauri-apps/plugin-dialog";
 
 interface EditorSettingsProps {
@@ -30,7 +31,7 @@ export function EditorSettings({ onClose }: EditorSettingsProps) {
 
   function handleAddEditor() {
     if (!newEditor.name.trim() || !newEditor.path.trim()) {
-      alert("请填写编辑器名称和路径");
+      showToast("warning", "请填写编辑器名称和路径");
       return;
     }
 

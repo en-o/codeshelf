@@ -6,7 +6,6 @@ use crate::storage;
 use once_cell::sync::Lazy;
 use socket2::{Domain, Socket, Type};
 use std::collections::HashMap;
-use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
@@ -50,26 +49,7 @@ fn load_rules_from_file() -> AppResult<HashMap<String, ForwardRule>> {
 
     log::info!("加载转发规则: {:?}", path);
 
-    if !path.exists() {
-        log::info!("转发规则文件不存在，返回空列表");
-        return Ok(HashMap::new());
-    }
-
-    let content = fs::read_to_string(&path)
-        .map_err(|e| crate::error::AppError::from(format!("读取转发规则失败: {}", e)))?;
-
-    // 直接解析为规则数组
-    let rules_arr: Vec<ForwardRule> = match serde_json::from_str(&content) {
-        Ok(arr) => arr,
-        Err(e) => {
-            log::error!(
-                "解析转发规则 JSON 失败: {}，内容: {}",
-                e,
-                &content[..content.len().min(200)]
-            );
-            Vec::new()
-        }
-    };
+    let rules_arr: Vec<ForwardRule> = storage::load_json_or_default(&path, "转发规则")?;
 
     let mut rules = HashMap::new();
     for mut rule in rules_arr {
@@ -93,28 +73,28 @@ fn load_rules_from_file() -> AppResult<HashMap<String, ForwardRule>> {
     Ok(rules)
 }
 
-/// 保存转发规则到文件
+/// 保存转发规则到文件（锁内仅做快照序列化，写盘放锁外执行）
 async fn save_rules_to_file() -> AppResult<()> {
     let config = storage::get_storage_config()?;
-
-    // 确保数据目录存在
     config.ensure_dirs()?;
 
-    let rules = FORWARD_RULES.lock().await;
-
-    // 直接序列化（serde 会自动用 camelCase）
-    let rules_data: Vec<&ForwardRule> = rules.values().collect();
-
-    let content = serde_json::to_string(&rules_data)
-        .map_err(|e| crate::error::AppError::from(format!("序列化转发规则失败: {}", e)))?;
+    let (content, count) = {
+        let rules = FORWARD_RULES.lock().await;
+        let rules_data: Vec<&ForwardRule> = rules.values().collect();
+        let content = serde_json::to_string(&rules_data)
+            .map_err(|e| crate::error::AppError::from(format!("序列化转发规则失败: {}", e)))?;
+        (content, rules.len())
+    };
 
     let path = config.forward_rules_file();
     log::info!("保存转发规则到: {:?}", path);
 
-    crate::storage::write_atomic(&path, content)
+    tokio::task::spawn_blocking(move || crate::storage::write_atomic(&path, content))
+        .await
+        .map_err(|e| crate::error::AppError::from(format!("写入转发规则线程失败: {}", e)))?
         .map_err(|e| crate::error::AppError::from(format!("写入转发规则失败: {}", e)))?;
 
-    log::info!("转发规则保存成功，共 {} 个规则", rules.len());
+    log::info!("转发规则保存成功，共 {} 个规则", count);
     Ok(())
 }
 
@@ -297,12 +277,13 @@ pub async fn start_forwarding(rule_id: String) -> AppResult<()> {
         return Err(crate::error::AppError::from("转发已在运行中".to_string()));
     }
 
-    // 创建控制器
+    // 创建控制器并原子占位，防止并发重复启动造成孤儿 listener
     let controller = Arc::new(ForwardController::new());
-
-    // 保存控制器
     {
         let mut controllers = FORWARD_CONTROLLERS.lock().await;
+        if controllers.contains_key(&rule_id) {
+            return Err(crate::error::AppError::from("转发已在运行中".to_string()));
+        }
         controllers.insert(rule_id.clone(), controller.clone());
     }
 
@@ -322,14 +303,29 @@ pub async fn start_forwarding(rule_id: String) -> AppResult<()> {
     let expose_lan = rule.expose_lan;
 
     tokio::spawn(async move {
-        if let Err(e) =
-            run_forward_server(&id, local_port, &remote_host, remote_port, expose_lan, controller)
-                .await
+        if let Err(e) = run_forward_server(
+            &id,
+            local_port,
+            &remote_host,
+            remote_port,
+            expose_lan,
+            controller.clone(),
+        )
+        .await
         {
             log::error!("转发服务错误: {}", e);
         }
 
-        // 更新状态
+        // 任务退出后同步清理控制器与状态（用 ptr_eq 避免误删重启后的新实例）
+        {
+            let mut controllers = FORWARD_CONTROLLERS.lock().await;
+            if controllers
+                .get(&id)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &controller))
+            {
+                controllers.remove(&id);
+            }
+        }
         let mut rules = FORWARD_RULES.lock().await;
         if let Some(r) = rules.get_mut(&id) {
             r.status = "stopped".to_string();

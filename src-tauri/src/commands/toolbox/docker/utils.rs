@@ -72,6 +72,18 @@ pub(super) fn current_platform() -> &'static str {
     }
 }
 
+/// Docker 命令单流输出上限（2MB），防止 `docker build` 超长输出把内存打爆。
+const MAX_DOCKER_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+
+fn cap_utf8_bytes(bytes: &[u8]) -> String {
+    if bytes.len() <= MAX_DOCKER_OUTPUT_BYTES {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut s = String::from_utf8_lossy(&bytes[..MAX_DOCKER_OUTPUT_BYTES]).into_owned();
+    s.push_str("\n…[输出超过 2MB 已截断]");
+    s
+}
+
 pub(super) fn run_docker(args: &[&str], cwd: Option<&Path>) -> DockerCommandResult {
     let program = docker_program();
     let mut command = Command::new(&program);
@@ -93,8 +105,8 @@ pub(super) fn run_docker(args: &[&str], cwd: Option<&Path>) -> DockerCommandResu
     match command.output() {
         Ok(output) => DockerCommandResult {
             success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stdout: cap_utf8_bytes(&output.stdout),
+            stderr: cap_utf8_bytes(&output.stderr),
             command: command_text,
         },
         Err(e) => DockerCommandResult {
@@ -107,6 +119,24 @@ pub(super) fn run_docker(args: &[&str], cwd: Option<&Path>) -> DockerCommandResu
             command: command_text,
         },
     }
+}
+
+/// 异步执行 docker CLI（放入 `spawn_blocking`），防止 `docker build/push/ps` 长时间阻塞 Tokio 工作线程。
+pub(super) async fn run_docker_async(
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+) -> DockerCommandResult {
+    tokio::task::spawn_blocking(move || {
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        run_docker(&refs, cwd.as_deref())
+    })
+    .await
+    .unwrap_or_else(|e| DockerCommandResult {
+        success: false,
+        stdout: String::new(),
+        stderr: format!("执行 Docker 命令线程失败: {}", e),
+        command: "docker".to_string(),
+    })
 }
 
 pub(super) fn project_root(project_path: &str) -> AppResult<PathBuf> {

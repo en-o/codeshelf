@@ -84,7 +84,8 @@ async fn concurrent_scan(
     let _total = ports.len();
     let scanned = Arc::new(AtomicU32::new(0));
 
-    // 使用信号量控制并发
+    // 钳制并发数并先获取信号量再 spawn，避免全端口扫描一次性在堆上创建 65,535 个悬空 Tokio 任务
+    let concurrency = concurrency.clamp(1, 512);
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
     let mut handles = Vec::new();
 
@@ -94,19 +95,19 @@ async fn concurrent_scan(
             break;
         }
 
-        let sem = semaphore.clone();
+        let Ok(permit) = semaphore.clone().acquire_owned().await else {
+            break;
+        };
+        if SCAN_CANCELLED.load(Ordering::SeqCst) {
+            break;
+        }
+
         let results = results.clone();
         let scanned = scanned.clone();
         let timeout_duration = Duration::from_millis(timeout_ms);
 
         let handle = tokio::spawn(async move {
-            // 获取信号量许可
-            let _permit = sem.acquire().await.ok()?;
-
-            // 检查是否被取消
-            if SCAN_CANCELLED.load(Ordering::SeqCst) {
-                return None;
-            }
+            let _permit = permit;
 
             // 扫描端口
             let addr = SocketAddr::new(target, port);

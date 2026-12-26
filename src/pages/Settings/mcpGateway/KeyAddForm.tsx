@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { KeyRound, Wand2 } from "lucide-react";
 import { Button, showToast } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import {
   evaluateKeyStrength,
   generateToken,
@@ -61,11 +62,21 @@ export function KeyAddForm({ existingKeys, onAdd }: Props) {
       return;
     }
     if (existingKeys.some((item) => item.name === trimmedName)) {
-      const proceed = confirm(`已经有同名密钥 "${trimmedName}"，仍要添加吗？`);
+      const proceed = await confirmDialog({
+        title: "存在同名密钥",
+        description: `已经有同名密钥 "${trimmedName}"，仍要添加吗？`,
+        variant: "warning",
+        confirmLabel: "仍要添加",
+      });
       if (!proceed) return;
     }
     if (strength === "weak") {
-      const proceed = confirm("当前密钥比较弱（长度短或字符种类少），建议改用「生成」按钮自动生成。仍要添加吗？");
+      const proceed = await confirmDialog({
+        title: "密钥强度较弱",
+        description: "当前密钥比较弱（长度短或字符种类少），建议改用「生成」按钮自动生成。仍要添加吗？",
+        variant: "warning",
+        confirmLabel: "仍要添加",
+      });
       if (!proceed) return;
     }
 

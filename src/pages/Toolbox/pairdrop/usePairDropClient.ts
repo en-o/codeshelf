@@ -118,13 +118,45 @@ function getEndpoint(history: PairDropHistory, key: string): EndpointHistory {
  * 改成「落盘前重新读一次，只替换 endpoints[自己的 key]」：
  * 两端互不覆盖，也不需要引入共享 store。
  */
+const MAX_PEERS_PER_ENDPOINT = 50;
+
+function trimEndpointHistory(endpoint: EndpointHistory): EndpointHistory {
+  const peerEntries = Object.values(endpoint.peers).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  const keepPeers = peerEntries.slice(0, MAX_PEERS_PER_ENDPOINT);
+  const keepIds = new Set(keepPeers.map((p) => p.peerId));
+  if (endpoint.selectedPeerId) keepIds.add(endpoint.selectedPeerId);
+
+  const peers: EndpointHistory["peers"] = {};
+  for (const p of keepPeers) peers[p.peerId] = p;
+  if (endpoint.selectedPeerId && endpoint.peers[endpoint.selectedPeerId]) {
+    peers[endpoint.selectedPeerId] = endpoint.peers[endpoint.selectedPeerId];
+  }
+
+  const conversations: Record<string, ConversationMessage[]> = {};
+  for (const [peerId, msgs] of Object.entries(endpoint.conversations)) {
+    if (!keepIds.has(peerId)) continue;
+    conversations[peerId] = msgs.length > MAX_MESSAGES_PER_PEER ? msgs.slice(-MAX_MESSAGES_PER_PEER) : msgs;
+  }
+  return { ...endpoint, peers, conversations };
+}
+
 function persistEndpoint(key: string, endpoint: EndpointHistory) {
+  const current = loadHistory(); // 重新读，拿到另一端可能刚写入的内容
+  current.endpoints[key] = trimEndpointHistory(endpoint);
   try {
-    const current = loadHistory(); // 重新读，拿到另一端可能刚写入的内容
-    current.endpoints[key] = endpoint;
     localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(current));
   } catch (error) {
-    console.warn("保存跨设备传输历史失败", error);
+    // 若超出 localStorage 5MB 配额，按需裁剪旧消息重试一次，防止整份持久化彻底失效
+    try {
+      for (const ep of Object.values(current.endpoints)) {
+        for (const [pid, msgs] of Object.entries(ep.conversations)) {
+          ep.conversations[pid] = msgs.slice(-50);
+        }
+      }
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(current));
+    } catch {
+      console.warn("保存跨设备传输历史失败", error);
+    }
   }
 }
 
@@ -139,11 +171,16 @@ export function usePairDropClient({
   const [selfName, setSelfName] = useState<string>("");
   const [peers, setPeers] = useState<Peer[]>([]);
   const [history, setHistory] = useState<PairDropHistory>(loadHistory);
+  // 瞬态上传进度与持久化 history 彻底分离：避免上传期间每 120ms 触发整份多 MB localStorage 同步读写卡死主线程
+  const [uploadProgressMap, setUploadProgressMap] = useState<
+    Record<string, { progress: number; size?: number }>
+  >({});
   const [unread, setUnread] = useState<Map<string, number>>(() => new Map());
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<number | null>(null);
+  const activeUploadsRef = useRef<Set<{ abort: () => void }>>(new Set());
   const historyRef = useRef(history);
   const persistTimerRef = useRef<number | null>(null);
   const endpointKey = historyKey || `${host}:${port || 0}`;
@@ -170,6 +207,10 @@ export function usePairDropClient({
 
   useEffect(
     () => () => {
+      for (const handle of activeUploadsRef.current) {
+        handle.abort();
+      }
+      activeUploadsRef.current.clear();
       if (persistTimerRef.current) {
         window.clearTimeout(persistTimerRef.current);
       }
@@ -255,7 +296,6 @@ export function usePairDropClient({
       // 主动断开
       const ws = wsRef.current;
       if (ws) {
-        ws.onclose = null;
         ws.close();
         wsRef.current = null;
       }
@@ -395,7 +435,6 @@ export function usePairDropClient({
       }
       const ws = wsRef.current;
       if (ws) {
-        ws.onclose = null;
         ws.close();
         wsRef.current = null;
       }
@@ -519,30 +558,26 @@ export function usePairDropClient({
           if (stallTimer) window.clearTimeout(stallTimer);
           stallTimer = undefined;
         };
+        const uploadHandle = {
+          abort: () => {
+            disarmStall();
+            xhr.abort();
+          },
+        };
+        activeUploadsRef.current.add(uploadHandle);
         armStall();
         xhr.upload.onprogress = (e) => {
           armStall();
           if (!e.lengthComputable) return;
           const pct = Math.round((e.loaded / e.total) * 100);
-          updateEndpoint((current) => {
-            const arr = current.conversations[to];
-            if (!arr) return current;
-            return {
-              ...current,
-              conversations: {
-                ...current.conversations,
-                [to]: arr.map((m) =>
-                  m.kind === "file" && m.id === localId
-                    ? { ...m, uploadProgress: pct }
-                    : m
-                ),
-              },
-            };
-          }, boundKey);
+          setUploadProgressMap((prev) =>
+            prev[localId]?.progress === pct ? prev : { ...prev, [localId]: { progress: pct } }
+          );
         };
         const result = await new Promise<{ token: string }>((resolve, reject) => {
           xhr.onload = () => {
             disarmStall();
+            activeUploadsRef.current.delete(uploadHandle);
             if (xhr.status >= 200 && xhr.status < 300) {
               try {
                 resolve(JSON.parse(xhr.responseText));
@@ -564,19 +599,31 @@ export function usePairDropClient({
           };
           xhr.onerror = () => {
             disarmStall();
+            activeUploadsRef.current.delete(uploadHandle);
             reject(new Error("网络中断,请检查端口是否仍然开放"));
           };
-          xhr.onabort = () =>
+          xhr.onabort = () => {
+            disarmStall();
+            activeUploadsRef.current.delete(uploadHandle);
             reject(
               new Error(
                 `上传停滞超过 ${UPLOAD_STALL_MS / 1000} 秒已中断，通常是对方已离线或服务已停止`
               )
             );
+          };
           xhr.ontimeout = () => {
             disarmStall();
+            activeUploadsRef.current.delete(uploadHandle);
             reject(new Error("上传超时"));
           };
           xhr.send(form);
+        });
+
+        setUploadProgressMap((prev) => {
+          if (!(localId in prev)) return prev;
+          const next = { ...prev };
+          delete next[localId];
+          return next;
         });
 
         send({
@@ -604,6 +651,12 @@ export function usePairDropClient({
           };
         }, boundKey);
       } catch (err) {
+        setUploadProgressMap((prev) => {
+          if (!(localId in prev)) return prev;
+          const next = { ...prev };
+          delete next[localId];
+          return next;
+        });
         console.error("send file failed", err);
         updateEndpoint((current) => {
           const arr = current.conversations[to];
@@ -674,10 +727,10 @@ export function usePairDropClient({
       }>("pairdrop:upload-progress", (e) => {
         if (e.payload.uploadId !== localId || !e.payload.total) return;
         const pct = Math.round((e.payload.loaded / e.payload.total) * 100);
-        patch((m) =>
-          m.kind === "file"
-            ? { ...m, uploadProgress: pct, size: e.payload.total }
-            : m
+        setUploadProgressMap((prev) =>
+          prev[localId]?.progress === pct && prev[localId]?.size === e.payload.total
+            ? prev
+            : { ...prev, [localId]: { progress: pct, size: e.payload.total } }
         );
       });
 
@@ -717,6 +770,12 @@ export function usePairDropClient({
         }, boundKey);
         throw err;
       } finally {
+        setUploadProgressMap((prev) => {
+          if (!(localId in prev)) return prev;
+          const next = { ...prev };
+          delete next[localId];
+          return next;
+        });
         unlisten();
       }
     },
@@ -757,10 +816,26 @@ export function usePairDropClient({
   }, [updateEndpoint]);
 
   const endpoint = getEndpoint(history, endpointKey);
-  const conversations = useMemo(
-    () => new Map(Object.entries(endpoint.conversations)),
-    [endpoint.conversations]
-  );
+  const hasActiveUploads = Object.keys(uploadProgressMap).length > 0;
+  const conversations = useMemo(() => {
+    const entries = Object.entries(endpoint.conversations);
+    if (!hasActiveUploads) return new Map(entries);
+    return new Map(
+      entries.map(([peerId, msgs]) => [
+        peerId,
+        msgs.map((m) => {
+          if (m.kind !== "file") return m;
+          const live = uploadProgressMap[m.id];
+          if (!live) return m;
+          return {
+            ...m,
+            uploadProgress: live.progress,
+            ...(live.size !== undefined ? { size: live.size } : {}),
+          };
+        }),
+      ])
+    );
+  }, [endpoint.conversations, hasActiveUploads, uploadProgressMap]);
   const knownPeers = useMemo(
     () =>
       Object.values(endpoint.peers).sort((a, b) => b.lastSeenAt - a.lastSeenAt),

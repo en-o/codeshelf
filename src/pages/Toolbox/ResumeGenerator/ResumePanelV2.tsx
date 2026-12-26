@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Loader2, Plus, FileText as FileIcon } from "lucide-react";
 import type { AiProviderConfig } from "@/types";
 import type {
@@ -72,7 +73,15 @@ export function ResumePanelV2({
     appendResumeStep,
     finishResumeRun,
     knowledgeDocs: allKnowledgeDocMap,
-  } = useResumeStore();
+  } = useResumeStore(
+    useShallow((s) => ({
+      resumeRun: s.resumeRun,
+      startResumeRun: s.startResumeRun,
+      appendResumeStep: s.appendResumeStep,
+      finishResumeRun: s.finishResumeRun,
+      knowledgeDocs: s.knowledgeDocs,
+    }))
+  );
   const running = resumeRun?.status === "running";
   const [previewOpen, setPreviewOpen] = useState(false);
   const [refineTask, setRefineTask] = useState<RefineTask | null>(null);

@@ -203,7 +203,7 @@ pub async fn start_server(server_id: String) -> AppResult<String> {
 
     // 启动服务
     tokio::spawn(async move {
-        let result = run_server(&id, config, controller).await;
+        let result = run_server(&id, config, controller.clone()).await;
 
         match result {
             Ok(()) => {
@@ -214,18 +214,21 @@ pub async fn start_server(server_id: String) -> AppResult<String> {
             }
         }
 
-        // 更新状态（使用 try_lock 避免死锁）
-        if let Ok(mut servers) = SERVERS.try_lock() {
-            if let Some(s) = servers.get_mut(&id) {
-                s.status = "stopped".to_string();
+        // 任务退出（含端口占用等异常退出）时释放控制器占位，避免服务永久卡在“已在运行中”
+        {
+            let mut controllers = SERVER_CONTROLLERS.lock().await;
+            if controllers
+                .get(&id)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &controller))
+            {
+                controllers.remove(&id);
             }
-        } else {
-            // 如果获取锁失败，延迟重试
-            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-            let mut servers = SERVERS.lock().await;
-            if let Some(s) = servers.get_mut(&id) {
-                s.status = "stopped".to_string();
-            }
+        }
+
+        // 更新状态
+        let mut servers = SERVERS.lock().await;
+        if let Some(s) = servers.get_mut(&id) {
+            s.status = "stopped".to_string();
         }
     });
 

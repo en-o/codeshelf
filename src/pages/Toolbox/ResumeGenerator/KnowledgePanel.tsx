@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Bot, FileText } from "lucide-react";
 
 import type { AiProviderConfig, Project } from "@/types";
@@ -49,7 +50,18 @@ export function KnowledgePanel({ selectedProjects, provider, promptConfigVersion
     setKnowledgeRunSnapshot,
     finishKnowledgeRun,
     clearKnowledgeRun,
-  } = useResumeStore();
+  } = useResumeStore(
+    useShallow((s) => ({
+      knowledgeDocs: s.knowledgeDocs,
+      upsertKnowledge: s.upsertKnowledge,
+      removeKnowledge: s.removeKnowledge,
+      knowledgeRuns: s.knowledgeRuns,
+      startKnowledgeRun: s.startKnowledgeRun,
+      setKnowledgeRunSnapshot: s.setKnowledgeRunSnapshot,
+      finishKnowledgeRun: s.finishKnowledgeRun,
+      clearKnowledgeRun: s.clearKnowledgeRun,
+    }))
+  );
   const [activeProjectId, setActiveProjectId] = useState(selectedProjects[0]?.id ?? "");
   const [activeView, setActiveView] = useState<KnowledgeView>("background");
   const [runState, setRunState] = useState<AgentRunState | null>(null);
@@ -134,13 +146,13 @@ export function KnowledgePanel({ selectedProjects, provider, promptConfigVersion
         userEdited: false,
       };
       await upsertKnowledge(doc, false);
-      finishKnowledgeRun(project.id);
       await refreshRuns(project.id);
+      finishKnowledgeRun(project.id);
       showToast("success", `${project.name} 已生成`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      finishKnowledgeRun(project.id, msg);
       await refreshRuns(project.id);
+      finishKnowledgeRun(project.id, msg);
       showToast("error", `${project.name} 生成失败: ${msg}`);
     } finally {
       // 授权按次生效，跑完就收回
@@ -163,7 +175,12 @@ export function KnowledgePanel({ selectedProjects, provider, promptConfigVersion
     setArtifactLoadingId(artifact.id);
     try {
       const result = await readResumeKnowledgeRunArtifact(run.projectId, artifact.id);
-      setArtifactContent((prev) => ({ ...prev, [artifact.id]: result.content }));
+      // 最多缓存最近 3 份大体积 Raw JSON 产物，避免连续点开多份产物撑爆页面内存
+      setArtifactContent((prev) => {
+        const entries = Object.entries(prev).filter(([k]) => k !== artifact.id);
+        entries.push([artifact.id, result.content]);
+        return Object.fromEntries(entries.slice(-3));
+      });
       setActiveArtifact((current) => current?.artifact.id === artifact.id
         ? { artifact, content: result.content }
         : current);

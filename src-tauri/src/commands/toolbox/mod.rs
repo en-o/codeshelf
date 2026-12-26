@@ -47,16 +47,6 @@ pub struct ScanResult {
     pub service: Option<String>,
 }
 
-/// 扫描进度
-#[allow(dead_code)]
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ScanProgress {
-    pub scanned: u32,
-    pub total: u32,
-    pub open_ports: Vec<ScanResult>,
-}
-
 // ============== 文件下载相关结构 ==============
 
 /// 下载任务
@@ -97,18 +87,6 @@ pub struct DownloadConfig {
     pub save_dir: Option<String>,
     pub file_name: Option<String>,
     pub max_retries: Option<u32>,
-}
-
-/// 下载进度
-#[allow(dead_code)]
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct DownloadProgress {
-    pub id: String,
-    pub downloaded: u64,
-    pub total: u64,
-    pub speed: u64,
-    pub status: String,
 }
 
 // ============== 进程管理相关结构 ==============
@@ -481,19 +459,6 @@ pub struct ServerConfigInput {
     pub auth_rules: Option<Vec<AuthRuleInput>>,
 }
 
-/// 服务访问日志
-#[allow(dead_code)]
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct AccessLog {
-    pub timestamp: String,
-    pub method: String,
-    pub path: String,
-    pub status: u16,
-    pub duration_ms: u64,
-    pub client_ip: String,
-}
-
 // ============== 常用端口定义 ==============
 
 /// 常用端口列表
@@ -629,22 +594,4 @@ pub fn generate_id() -> String {
 /// 获取当前时间字符串
 pub fn current_time() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
-}
-
-/// 格式化字节大小
-#[allow(dead_code)]
-pub fn format_bytes(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = KB * 1024;
-    const GB: u64 = MB * 1024;
-
-    if bytes >= GB {
-        format!("{:.2} GB", bytes as f64 / GB as f64)
-    } else if bytes >= MB {
-        format!("{:.2} MB", bytes as f64 / MB as f64)
-    } else if bytes >= KB {
-        format!("{:.2} KB", bytes as f64 / KB as f64)
-    } else {
-        format!("{} B", bytes)
-    }
 }

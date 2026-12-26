@@ -229,9 +229,32 @@ export function useNetcat() {
 
   // ==================== 事件监听 ====================
 
+  // 实时消息窗口上限，防止高吞吐下前端无限累加 OOM（完整历史可通过后端分页查询）
+  const MAX_UI_MESSAGES = 500;
+  // 自动发送并发防重入锁（慢 HTTP / 网络卡顿时防止定时任务重叠堆积）
+  const autoSendInFlightRef = useRef<Set<string>>(new Set());
+  // 高频消息入队合帧缓冲，每 50ms 批量刷新一次 React 状态
+  const pendingMessagesRef = useRef<NetcatMessage[]>([]);
+  const flushTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
     let isMounted = true;
+
+    const flushPendingMessages = () => {
+      flushTimerRef.current = null;
+      if (!isMounted || pendingMessagesRef.current.length === 0) return;
+      const batch = pendingMessagesRef.current;
+      pendingMessagesRef.current = [];
+      const currentSid = selectedSessionIdRef.current;
+      const relevant = batch.filter((m) => m.sessionId === currentSid);
+      if (relevant.length > 0) {
+        setMessages((prev) => {
+          const next = [...prev, ...relevant];
+          return next.length > MAX_UI_MESSAGES ? next.slice(-MAX_UI_MESSAGES) : next;
+        });
+      }
+    };
 
     const setupListener = async () => {
       const unlistenFn = await listen<NetcatEvent>("netcat-event", (event) => {
@@ -253,7 +276,13 @@ export function useNetcat() {
 
           case "messageReceived":
             if (data.sessionId === currentSessionId) {
-              setMessages((prev) => [...prev, data.message]);
+              pendingMessagesRef.current.push(data.message);
+              if (pendingMessagesRef.current.length > MAX_UI_MESSAGES) {
+                pendingMessagesRef.current = pendingMessagesRef.current.slice(-MAX_UI_MESSAGES);
+              }
+              if (flushTimerRef.current === null) {
+                flushTimerRef.current = window.setTimeout(flushPendingMessages, 50);
+              }
             }
             setSessions((prev) =>
               prev.map((s) =>
@@ -309,6 +338,11 @@ export function useNetcat() {
     setupListener();
     return () => {
       isMounted = false;
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      pendingMessagesRef.current = [];
       unlisten?.();
     };
   }, []);
@@ -445,7 +479,10 @@ export function useNetcat() {
       });
 
       if (targetSessionId === selectedSessionIdRef.current) {
-        setMessages((prev) => [...prev, msg]);
+        setMessages((prev) => {
+          const next = [...prev, msg];
+          return next.length > MAX_UI_MESSAGES ? next.slice(-MAX_UI_MESSAGES) : next;
+        });
       }
 
       if (!dataOverride) {
@@ -477,33 +514,39 @@ export function useNetcat() {
     }
 
     const doAutoSend = async () => {
+      if (autoSendInFlightRef.current.has(sessionId)) return;
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       if (!session || (session.status !== "connected" && session.status !== "listening")) {
         return;
       }
 
-      const data = await getNextAutoSendDataRef.current(sessionId, config);
-      if (data) {
-        const isCurrentSession = selectedSessionIdRef.current === sessionId;
-        const savedTargetClient = targetClientBySessionRef.current[sessionId] || "";
-        const savedBroadcast = broadcastBySessionRef.current[sessionId] || false;
-        const serverSendOptions = session.mode === "server" && !isCurrentSession
-          ? {
-              forceTargetClient: savedBroadcast ? "" : savedTargetClient,
-              forceBroadcast: savedBroadcast || !savedTargetClient,
-            }
-          : undefined;
-        const success = await handleSendMessageRef.current(
-          data,
-          sessionId,
-          serverSendOptions
-        );
-        if (success) {
-          setAutoSendCount((prev) => ({
-            ...prev,
-            [sessionId]: (prev[sessionId] || 0) + 1,
-          }));
+      autoSendInFlightRef.current.add(sessionId);
+      try {
+        const data = await getNextAutoSendDataRef.current(sessionId, config);
+        if (data) {
+          const isCurrentSession = selectedSessionIdRef.current === sessionId;
+          const savedTargetClient = targetClientBySessionRef.current[sessionId] || "";
+          const savedBroadcast = broadcastBySessionRef.current[sessionId] || false;
+          const serverSendOptions = session.mode === "server" && !isCurrentSession
+            ? {
+                forceTargetClient: savedBroadcast ? "" : savedTargetClient,
+                forceBroadcast: savedBroadcast || !savedTargetClient,
+              }
+            : undefined;
+          const success = await handleSendMessageRef.current(
+            data,
+            sessionId,
+            serverSendOptions
+          );
+          if (success) {
+            setAutoSendCount((prev) => ({
+              ...prev,
+              [sessionId]: (prev[sessionId] || 0) + 1,
+            }));
+          }
         }
+      } finally {
+        autoSendInFlightRef.current.delete(sessionId);
       }
     };
 
@@ -669,6 +712,17 @@ export function useNetcat() {
     stopAutoSendTimer(sessionId);
     try {
       await netcatRemoveSession(sessionId);
+      delete clientsBySessionRef.current[sessionId];
+      delete csvIndexesRef.current[sessionId];
+      delete targetClientBySessionRef.current[sessionId];
+      delete broadcastBySessionRef.current[sessionId];
+      autoSendInFlightRef.current.delete(sessionId);
+      setAutoSendCount((prev) => {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
       if (selectedSessionId === sessionId) {
         setSelectedSessionId(null);

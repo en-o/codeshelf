@@ -13,8 +13,14 @@ export function loadResumeProfile(fallback?: PersonalInfo): PersonalInfo {
   }
 }
 
-export function saveResumeProfile(profile: PersonalInfo): void {
-  localStorage.setItem(PROFILE_KEY, JSON.stringify(normalizePersonalInfo(profile)));
+export function saveResumeProfile(profile: PersonalInfo): boolean {
+  try {
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(normalizePersonalInfo(profile)));
+    return true;
+  } catch (err) {
+    console.warn("保存简历个人信息失败（可能超出 localStorage 配额）:", err);
+    return false;
+  }
 }
 
 export function hasResumeProfileContent(profile: PersonalInfo | undefined): boolean {

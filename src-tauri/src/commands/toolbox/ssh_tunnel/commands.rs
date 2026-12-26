@@ -207,6 +207,9 @@ pub async fn start_ssh_tunnel(tunnel_id: String) -> AppResult<()> {
     let controller = Arc::new(SshTunnelController::new());
     {
         let mut controllers = SSH_CONTROLLERS.lock().await;
+        if controllers.contains_key(&tunnel_id) {
+            return Err(crate::error::AppError::from("隧道已在运行中".to_string()));
+        }
         controllers.insert(tunnel_id.clone(), controller.clone());
     }
 
@@ -265,14 +268,27 @@ pub async fn start_ssh_tunnel(tunnel_id: String) -> AppResult<()> {
                 remote_port,
                 expose_lan,
                 shared,
-                controller,
+                controller.clone(),
             )
             .await
             {
                 log::error!("SSH 隧道监听错误: {}", e);
+                // 本地端口绑定失败或监听异常退出时，立即通知重连监督器停止，
+                // 避免后台 SSH 会话沦为僵尸任务一直保活重连。
+                controller.stop();
+                controller.request_reconnect();
                 let mut tunnels = SSH_TUNNELS.lock().await;
                 if let Some(t) = tunnels.get_mut(&id) {
+                    t.status = "stopped".to_string();
                     t.last_error = Some(e.to_string());
+                }
+                drop(tunnels);
+                let mut controllers = SSH_CONTROLLERS.lock().await;
+                if controllers
+                    .get(&id)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &controller))
+                {
+                    controllers.remove(&id);
                 }
             }
         });

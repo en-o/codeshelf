@@ -1,18 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Library, ListPlus } from "lucide-react";
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useUiStore } from "@/stores/uiStore";
 import { showToast } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import { MacWindowControls } from "@/components/layout/MacWindowControls";
 import type {
-  AiModelConfig,
-  AiProviderConfig,
   ApiChatSession,
   ApiChatSessionSummary,
   ApiEndpoint,
   ApiGroup,
-  ChatMessage,
 } from "@/types";
 import {
   createApiChatSession,
@@ -32,69 +31,21 @@ import { LibraryManagerDialog } from "./components/LibraryManagerDialog";
 import { EndpointPickerDialog } from "./components/EndpointPickerDialog";
 import { useApiChatOrchestration } from "./hooks/useApiChatOrchestration";
 import { errMsg } from "@/utils/errMsg";
-
-interface ModelOption {
-  providerId: string;
-  providerName: string;
-  modelId: string;
-  model: AiModelConfig;
-  baseUrl: string;
-  apiKey?: string;
-  key: string;
-}
-
-function buildModelOptions(providers: AiProviderConfig[]): ModelOption[] {
-  const options: ModelOption[] = [];
-  for (const p of providers) {
-    if (!p.enabled) continue;
-    for (const m of p.models) {
-      if (!m.enabled) continue;
-      options.push({
-        providerId: p.id,
-        providerName: p.name,
-        modelId: m.id,
-        model: m,
-        baseUrl: p.baseUrl,
-        apiKey: p.apiKey,
-        key: `${p.id}:${m.id}`,
-      });
-    }
-  }
-  options.sort((a, b) => {
-    const aProvider = providers.find((p) => p.id === a.providerId);
-    const bProvider = providers.find((p) => p.id === b.providerId);
-    const aIsDefaultProvider = aProvider?.isDefaultProvider ? 1 : 0;
-    const bIsDefaultProvider = bProvider?.isDefaultProvider ? 1 : 0;
-    if (aIsDefaultProvider !== bIsDefaultProvider) return bIsDefaultProvider - aIsDefaultProvider;
-    const aIsDefault = a.model.isDefault ? 1 : 0;
-    const bIsDefault = b.model.isDefault ? 1 : 0;
-    return bIsDefault - aIsDefault;
-  });
-  return options;
-}
-
-function getDefaultOptionKey(providers: AiProviderConfig[]): string | null {
-  const defaultProvider =
-    providers.filter((p) => p.enabled).find((p) => p.isDefaultProvider) ??
-    providers.filter((p) => p.enabled)[0];
-  if (!defaultProvider) return null;
-  const defaultModel =
-    defaultProvider.models.filter((m) => m.enabled).find((m) => m.isDefault) ??
-    defaultProvider.models.filter((m) => m.enabled)[0];
-  if (!defaultModel) return null;
-  return `${defaultProvider.id}:${defaultModel.id}`;
-}
-
-function summarizeTitle(messages: ChatMessage[]): string | null {
-  const firstUser = messages.find((m) => m.role === "user" && m.content.trim());
-  if (!firstUser) return null;
-  const trimmed = firstUser.content.trim().replace(/\s+/g, " ");
-  return trimmed.slice(0, 20) + (trimmed.length > 20 ? "..." : "");
-}
+import {
+  buildModelOptions,
+  getDefaultOptionKey,
+  summarizeTitle,
+} from "@/utils/aiModels";
 
 export function ApiChatPage() {
-  const { aiProviders, ensureAiDefaultProvider } = useAiProvidersStore();
-  const { sidebarCollapsed, setSidebarCollapsed } = useSettingsStore();
+  const aiProviders = useAiProvidersStore((s) => s.aiProviders);
+  const ensureAiDefaultProvider = useAiProvidersStore((s) => s.ensureAiDefaultProvider);
+  const { sidebarCollapsed, setSidebarCollapsed } = useSettingsStore(
+    useShallow((s) => ({
+      sidebarCollapsed: s.sidebarCollapsed,
+      setSidebarCollapsed: s.setSidebarCollapsed,
+    }))
+  );
   const setCurrentPage = useUiStore((s) => s.setCurrentPage);
 
   const [sessions, setSessions] = useState<ApiChatSessionSummary[]>([]);
@@ -192,7 +143,21 @@ export function ApiChatPage() {
         pinned: session.pinned,
       };
       const exists = prev.find((s) => s.id === session.id);
-      if (exists) return prev.map((s) => (s.id === session.id ? summary : s));
+      if (exists) {
+        // 摘要字段未变化时（例如流式逐 token 更新正文中）直接返回原引用，避免每帧重绘整个侧边栏
+        if (
+          exists.title === summary.title &&
+          exists.providerId === summary.providerId &&
+          exists.modelId === summary.modelId &&
+          exists.messageCount === summary.messageCount &&
+          exists.endpointCount === summary.endpointCount &&
+          exists.pinned === summary.pinned &&
+          exists.updatedAt === summary.updatedAt
+        ) {
+          return prev;
+        }
+        return prev.map((s) => (s.id === session.id ? summary : s));
+      }
       return [summary, ...prev];
     });
   }
@@ -261,7 +226,13 @@ export function ApiChatPage() {
   }
 
   async function handleDeleteSession(target: ApiChatSessionSummary) {
-    if (!confirm(`删除会话「${target.title}」？`)) return;
+    const ok = await confirmDialog({
+      title: "删除会话",
+      description: `确定删除会话「${target.title}」？`,
+      variant: "danger",
+      confirmLabel: "删除",
+    });
+    if (!ok) return;
     try {
       await deleteApiChatSession(target.id);
       setSessions((prev) => prev.filter((s) => s.id !== target.id));

@@ -2,11 +2,18 @@
 
 use crate::error::AppResult;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use super::ctx::{require_under_cwd, truncate, ToolCtx};
+
+/// `tool_read` 最大读取输出字符上限与单文件流式扫描字节上限（避免大文件 OOM）。
+const TOOL_READ_MAX_OUT: usize = 200_000;
+const TOOL_READ_MAX_SCAN_BYTES: usize = 16 * 1024 * 1024;
+/// `walk_dir` 最大遍历条目上限，防止超深/巨型目录耗尽内存。
+const MAX_WALK_ENTRIES: usize = 20_000;
 
 pub(super) fn tool_read(ctx: &ToolCtx, args: &Value) -> AppResult<String> {
     let path_str = args
@@ -14,18 +21,49 @@ pub(super) fn tool_read(ctx: &ToolCtx, args: &Value) -> AppResult<String> {
         .and_then(|v| v.as_str())
         .ok_or("缺少 path")?;
     let path = require_under_cwd(ctx, Path::new(path_str))?;
-    let text = fs::read_to_string(&path)
+    let file = fs::File::open(&path)
         .map_err(|e| crate::error::AppError::from(format!("读取失败: {}", e)))?;
     let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(2000) as usize;
-    let lines: Vec<&str> = text.lines().collect();
     let start = offset.saturating_sub(1);
-    let end = (start + limit).min(lines.len());
+    let end = start.saturating_add(limit);
+
+    // 按行流式读取并在达到 offset+limit 或字节上限时立刻停手，不再把数百 MB 文件整份读入内存
+    let mut reader = BufReader::new(file);
+    let mut line_buf = Vec::new();
     let mut out = String::new();
-    for (i, line) in lines[start..end].iter().enumerate() {
-        out.push_str(&format!("{:>6}\t{}\n", start + i + 1, line));
+    let mut scanned_bytes: usize = 0;
+    let mut line_idx: usize = 0;
+
+    while line_idx < end {
+        line_buf.clear();
+        let n = reader
+            .read_until(b'\n', &mut line_buf)
+            .map_err(|e| crate::error::AppError::from(format!("读取失败: {}", e)))?;
+        if n == 0 {
+            break;
+        }
+        scanned_bytes = scanned_bytes.saturating_add(n);
+        if scanned_bytes > TOOL_READ_MAX_SCAN_BYTES {
+            out.push_str("\n…[已达单次读取 16MB 扫描上限，请缩小范围或使用 grep]\n");
+            break;
+        }
+        if line_idx >= start {
+            if line_buf.ends_with(b"\n") {
+                line_buf.pop();
+                if line_buf.ends_with(b"\r") {
+                    line_buf.pop();
+                }
+            }
+            let line = String::from_utf8_lossy(&line_buf);
+            out.push_str(&format!("{:>6}\t{}\n", line_idx + 1, line));
+            if out.len() >= TOOL_READ_MAX_OUT {
+                break;
+            }
+        }
+        line_idx += 1;
     }
-    Ok(truncate(out, 200_000))
+    Ok(truncate(out, TOOL_READ_MAX_OUT))
 }
 
 pub(super) fn tool_write(ctx: &ToolCtx, args: &Value) -> AppResult<String> {
@@ -95,7 +133,8 @@ fn glob_walk(root: &Path, pattern: &str) -> AppResult<Vec<PathBuf>> {
     let re = regex::Regex::new(&regex_src)
         .map_err(|e| crate::error::AppError::from(format!("glob 模式无效: {}", e)))?;
     let mut out = Vec::new();
-    walk_dir(root, root, &re, &mut out, 0)?;
+    let mut visited: usize = 0;
+    walk_dir(root, root, &re, &mut out, 0, &mut visited)?;
     out.sort();
     Ok(out)
 }
@@ -106,8 +145,9 @@ fn walk_dir(
     re: &regex::Regex,
     out: &mut Vec<PathBuf>,
     depth: u32,
+    visited: &mut usize,
 ) -> AppResult<()> {
-    if depth > 16 {
+    if depth > 16 || *visited >= MAX_WALK_ENTRIES {
         return Ok(());
     }
     let entries = match fs::read_dir(dir) {
@@ -115,9 +155,20 @@ fn walk_dir(
         Err(_) => return Ok(()),
     };
     for entry in entries.flatten() {
+        if *visited >= MAX_WALK_ENTRIES {
+            break;
+        }
+        *visited += 1;
+        // 绝不跟随 symlink，防止符号链接环导致无限递归或逃逸出项目目录
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let fname = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir()
+        if ft.is_dir()
             && matches!(
                 fname.as_str(),
                 "node_modules" | ".git" | "target" | "dist" | ".next" | "build" | ".cache"
@@ -125,8 +176,8 @@ fn walk_dir(
         {
             continue;
         }
-        if path.is_dir() {
-            walk_dir(base, &path, re, out, depth + 1)?;
+        if ft.is_dir() {
+            walk_dir(base, &path, re, out, depth + 1, visited)?;
         } else if let Ok(rel) = path.strip_prefix(base) {
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             if re.is_match(&rel_str) {

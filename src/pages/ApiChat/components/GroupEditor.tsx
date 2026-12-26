@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ApiAuthConfig, ApiGroup } from "@/types";
+import { showToast } from "@/components/ui";
 import { AuthEditor } from "./AuthEditor";
 
 interface GroupEditorProps {
@@ -30,7 +31,7 @@ export function GroupEditor({ initial, onCancel, onSave }: GroupEditorProps) {
 
   async function submit() {
     if (!group.name.trim() || !group.baseUrl.trim()) {
-      alert("名称和 baseUrl 必填");
+      showToast("warning", "名称和 baseUrl 必填");
       return;
     }
     setSaving(true);

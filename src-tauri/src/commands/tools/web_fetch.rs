@@ -67,19 +67,20 @@ async fn run_web_fetch(args: &Value) -> AppResult<String> {
         .unwrap_or("text");
     let include_meta = args.get("meta").and_then(|v| v.as_bool()).unwrap_or(true);
 
-    let mut builder = reqwest::Client::builder()
-        .timeout(Duration::from_millis(timeout_ms))
-        // 连接阶段单独设上限：总超时可以放宽到 120s，但连不上的地址不该占满这段时间
-        .connect_timeout(Duration::from_millis(timeout_ms.min(10_000)))
-        .user_agent("codeshelf/0.1 (+https://github.com/)");
-    if let Some(p) = proxy {
+    // 无自定义 proxy 时复用全局共享 HTTP 客户端（按请求覆盖 timeout），避免每次请求重建 TLS/连接池
+    let client = if let Some(p) = proxy {
         let pr = reqwest::Proxy::all(p)
             .map_err(|e| crate::error::AppError::from(format!("代理地址无效: {}", e)))?;
-        builder = builder.proxy(pr);
-    }
-    let client = builder
-        .build()
-        .map_err(|e| crate::error::AppError::from(format!("客户端构建失败: {}", e)))?;
+        reqwest::Client::builder()
+            .timeout(Duration::from_millis(timeout_ms))
+            .connect_timeout(Duration::from_millis(timeout_ms.min(10_000)))
+            .user_agent("codeshelf/0.1 (+https://github.com/)")
+            .proxy(pr)
+            .build()
+            .map_err(|e| crate::error::AppError::from(format!("客户端构建失败: {}", e)))?
+    } else {
+        crate::http_client::default().clone()
+    };
 
     let headers = args.get("headers").and_then(|v| v.as_object());
 
@@ -113,7 +114,6 @@ async fn run_web_fetch(args: &Value) -> AppResult<String> {
     let (bytes, download_truncated) = crate::http_body::read_capped(resp, MAX_DOWNLOAD_BYTES)
         .await
         .map_err(crate::error::AppError::from)?;
-    let bytes = bytes.as_slice();
     let total_len = bytes.len();
 
     let ct_lower = content_type.to_lowercase();
@@ -132,42 +132,51 @@ async fn run_web_fetch(args: &Value) -> AppResult<String> {
     .iter()
     .any(|p| ct_lower.starts_with(p) || ct_lower.contains(p));
 
-    // 1) 先在「完整正文」上做提取（不受 max_bytes 截断影响）
-    let mut body = if is_binary_ct {
-        format!(
-            "（二进制内容，Content-Type={}，大小={} 字节，已跳过正文）",
-            content_type, total_len
-        )
-    } else {
-        let raw = String::from_utf8_lossy(bytes).to_string();
-        let is_json = ct_lower.contains("application/json") || ct_lower.contains("+json");
-        let looks_html = ct_lower.contains("text/html")
-            || ct_lower.contains("application/xhtml")
-            || ((ct_lower.is_empty() || ct_lower.contains("xml")) && raw.trim_start().starts_with('<'));
+    // 1) HTML 解析 / CSS 选择器 / 正则提取属于 CPU 密集型，移入 spawn_blocking 避免阻塞 Tokio 工作线程
+    let selector_owned = selector.map(|s| s.to_string());
+    let regex_owned = regex_pat.map(|s| s.to_string());
+    let extract_mode_owned = extract_mode.to_string();
+    let content_type_owned = content_type.clone();
+    let body = tokio::task::spawn_blocking(move || -> AppResult<String> {
+        let mut body = if is_binary_ct {
+            format!(
+                "（二进制内容，Content-Type={}，大小={} 字节，已跳过正文）",
+                content_type_owned, total_len
+            )
+        } else {
+            let raw = String::from_utf8_lossy(&bytes).to_string();
+            let is_json = ct_lower.contains("application/json") || ct_lower.contains("+json");
+            let looks_html = ct_lower.contains("text/html")
+                || ct_lower.contains("application/xhtml")
+                || ((ct_lower.is_empty() || ct_lower.contains("xml"))
+                    && raw.trim_start().starts_with('<'));
 
-        if let Some(sel) = selector {
-            if looks_html {
-                extract_by_selector(&raw, sel, extract_mode)?
+            if let Some(ref sel) = selector_owned {
+                if looks_html {
+                    extract_by_selector(&raw, sel, &extract_mode_owned)?
+                } else if is_json {
+                    pretty_json(&raw)
+                } else {
+                    raw
+                }
             } else if is_json {
                 pretty_json(&raw)
+            } else if looks_html {
+                html_to_text(&raw)
             } else {
                 raw
             }
-        } else if is_json {
-            pretty_json(&raw)
-        } else if looks_html {
-            html_to_text(&raw)
-        } else {
-            raw
-        }
-    };
+        };
 
-    // 2) 再按 regex 提取（二进制不处理）
-    if !is_binary_ct {
-        if let Some(pat) = regex_pat {
-            body = apply_regex(&body, pat)?;
+        if !is_binary_ct {
+            if let Some(ref pat) = regex_owned {
+                body = apply_regex(&body, pat)?;
+            }
         }
-    }
+        Ok(body)
+    })
+    .await
+    .map_err(|e| crate::error::AppError::from(format!("网页提取线程失败: {}", e)))??;
 
     // 3) 最后按 max_bytes 截断输出
     let (body_out, truncated) = truncate_on_char_boundary(&body, max_bytes);
@@ -278,35 +287,50 @@ fn truncate_on_char_boundary(s: &str, max_bytes: usize) -> (String, bool) {
     (s[..end].to_string(), true)
 }
 
-/// 最朴素的 HTML → 纯文本转换：去 <script>/<style>，再剥标签、折叠空白。
+/// 单遍 O(N) HTML → 纯文本转换：剥除 <script>/<style>/<noscript> 与标签、折叠空白。
+/// 使用 `to_ascii_lowercase()` 保持与原串严格 1:1 字节偏移，彻底修复原先 `to_lowercase()`
+/// 在 `İ` 等变长 Unicode 字符上触发的 UTF-8 切片 panic 以及 O(K×N) 反复重分配。
 fn html_to_text(html: &str) -> String {
-    let mut s = html.to_string();
-    for tag in ["script", "style", "noscript"] {
-        loop {
-            let open = format!("<{}", tag);
-            let close = format!("</{}>", tag);
-            let lower = s.to_lowercase();
-            let Some(start) = lower.find(&open) else {
-                break;
-            };
-            let Some(end_rel) = lower[start..].find(&close) else {
-                break;
-            };
-            let end = start + end_rel + close.len();
-            s.replace_range(start..end, "");
+    let lower = html.to_ascii_lowercase();
+    let mut cleaned = String::with_capacity(html.len());
+    let mut pos = 0;
+    let bytes = lower.as_bytes();
+
+    while pos < bytes.len() {
+        let Some(rel_lt) = lower[pos..].find('<') else {
+            cleaned.push_str(&html[pos..]);
+            break;
+        };
+        let lt = pos + rel_lt;
+        cleaned.push_str(&html[pos..lt]);
+
+        let rest = &lower[lt..];
+        let skip_close = if rest.starts_with("<script") {
+            Some("</script>")
+        } else if rest.starts_with("<style") {
+            Some("</style>")
+        } else if rest.starts_with("<noscript") {
+            Some("</noscript>")
+        } else {
+            None
+        };
+
+        if let Some(close_tag) = skip_close {
+            if let Some(rel_end) = rest.find(close_tag) {
+                pos = lt + rel_end + close_tag.len();
+                continue;
+            }
+        }
+
+        // 跳过普通标签 `<...>`
+        if let Some(rel_gt) = rest.find('>') {
+            pos = lt + rel_gt + 1;
+        } else {
+            break;
         }
     }
-    let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for ch in s.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            c if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    let out = out
+
+    let out = cleaned
         .replace("&nbsp;", " ")
         .replace("&amp;", "&")
         .replace("&lt;", "<")

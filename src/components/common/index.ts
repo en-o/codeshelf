@@ -7,6 +7,5 @@ export { ErrorBoundary } from "./ErrorBoundary";
 export { StartupErrorScreen } from "./StartupErrorScreen";
 export { EmptyState } from "./EmptyState";
 export { CopyButton } from "./CopyButton";
-export { SearchInput } from "./SearchInput";
 export { PageHeader } from "./PageHeader";
 export { Z, type ZLayer } from "./zIndex";

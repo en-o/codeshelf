@@ -295,24 +295,44 @@ impl AuthState {
         self.rules.iter().any(|r| r.enabled)
     }
 
+    /// 内存中最多保留的会话数，防止恶意登录爆内存。
+    const MAX_SESSIONS: usize = 2048;
+
     async fn passed(&self, token: &str, rule_id: &str) -> bool {
         let mut sessions = self.sessions.lock().await;
         let now = Instant::now();
-        sessions.retain(|_, s| s.expires_at > now);
-        sessions
-            .get(token)
-            .is_some_and(|s| s.passed.contains(rule_id))
+        if let Some(session) = sessions.get(token) {
+            if session.expires_at > now {
+                return session.passed.contains(rule_id);
+            }
+            sessions.remove(token);
+        }
+        false
     }
 
     /// 记录「这个会话通过了这条规则」，返回会话 token（沿用旧 token 或新建）。
     async fn grant(&self, existing: Option<String>, rule_id: &str) -> String {
         let mut sessions = self.sessions.lock().await;
         let now = Instant::now();
-        sessions.retain(|_, s| s.expires_at > now);
+        if sessions.len() >= 256 {
+            sessions.retain(|_, s| s.expires_at > now);
+        }
 
         let token = match existing {
-            Some(t) if sessions.contains_key(&t) => t,
-            _ => new_token(),
+            Some(t) if sessions.get(&t).is_some_and(|s| s.expires_at > now) => t,
+            _ => {
+                // 超过硬上限时淘汰最早过期的一条
+                if sessions.len() >= Self::MAX_SESSIONS {
+                    if let Some(oldest) = sessions
+                        .iter()
+                        .min_by_key(|(_, s)| s.expires_at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        sessions.remove(&oldest);
+                    }
+                }
+                new_token()
+            }
         };
         let entry = sessions.entry(token.clone()).or_insert_with(|| Session {
             passed: HashSet::new(),
@@ -460,7 +480,12 @@ async fn login_submit(
         return Redirect::to(&next).into_response();
     };
 
-    if !verify_password(&rule.password_hash, &form.password) {
+    let expected_hash = rule.password_hash.clone();
+    let submitted_pw = form.password.clone();
+    let ok = tokio::task::spawn_blocking(move || verify_password(&expected_hash, &submitted_pw))
+        .await
+        .unwrap_or(false);
+    if !ok {
         return (
             StatusCode::UNAUTHORIZED,
             Html(render_login(

@@ -60,29 +60,33 @@ pub async fn add_remote(path: String, name: String, url: String) -> AppResult<()
 #[tauri::command]
 #[specta::specta]
 pub async fn verify_remote_url(url: String) -> AppResult<()> {
-    // 使用 git ls-remote 验证远程仓库 URL 是否有效 (hide console window on Windows)
-    #[cfg(target_os = "windows")]
-    let output = Command::new("git")
-        .args(&["ls-remote", "--exit-code", &url])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| crate::error::AppError::from(format!("执行 git 命令失败: {}", e)))?;
+    // 网络 git ls-remote 移入 spawn_blocking，避免阻塞 Tokio 异步工作线程
+    tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        let output = Command::new("git")
+            .args(["ls-remote", "--exit-code", &url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| crate::error::AppError::from(format!("执行 git 命令失败: {}", e)))?;
 
-    #[cfg(not(target_os = "windows"))]
-    let output = Command::new("git")
-        .args(["ls-remote", "--exit-code", &url])
-        .output()
-        .map_err(|e| crate::error::AppError::from(format!("执行 git 命令失败: {}", e)))?;
+        #[cfg(not(target_os = "windows"))]
+        let output = Command::new("git")
+            .args(["ls-remote", "--exit-code", &url])
+            .output()
+            .map_err(|e| crate::error::AppError::from(format!("执行 git 命令失败: {}", e)))?;
 
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(crate::error::AppError::from(format!(
-            "无法连接到远程仓库: {}",
-            stderr.trim()
-        )))
-    }
+        if output.status.success() {
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(crate::error::AppError::from(format!(
+                "无法连接到远程仓库: {}",
+                stderr.trim()
+            )))
+        }
+    })
+    .await
+    .map_err(|e| crate::error::AppError::from(format!("验证远程地址线程失败: {}", e)))?
 }
 
 #[tauri::command]

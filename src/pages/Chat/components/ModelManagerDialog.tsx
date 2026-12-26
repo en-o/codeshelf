@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { showToast } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import type { AiProviderConfig } from "@/types";
 
 interface ModelManagerDialogProps {
@@ -110,7 +111,13 @@ export function ModelManagerDialog({
                       className="text-gray-300 hover:text-red-500"
                       title="删除"
                       onClick={async () => {
-                        if (!confirm(`删除模型 ${m.model}？`)) return;
+                        const ok = await confirmDialog({
+                          title: "删除模型",
+                          description: `确定删除模型 ${m.model}？`,
+                          variant: "danger",
+                          confirmLabel: "删除",
+                        });
+                        if (!ok) return;
                         const next = aiProviders.map((pp) => pp.id === p.id ? {
                           ...pp,
                           models: pp.models.filter((mm) => mm.id !== m.id),

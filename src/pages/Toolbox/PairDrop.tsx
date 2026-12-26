@@ -11,9 +11,10 @@ import {
   X,
 } from "lucide-react";
 import { save as saveDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
-import { ToolPanelHeader } from "./index";
+import { ToolPanelHeader } from "./ToolPanelHeader";
 import { Button, showToast } from "@/components/ui";
 import { LoadingSpinner, ErrorBoundary } from "@/components/common";
+import { confirmDialog } from "@/components/common/useConfirm";
 import {
   pairdropStart,
   pairdropStop,
@@ -392,8 +393,14 @@ function ChatWorkspace({
     });
   };
 
-  const handleDeletePeer = (peer: HistoricalPeer) => {
-    if (!window.confirm(`删除与「${peer.displayName}」的会话记录？聊天内容不可恢复。`)) {
+  const handleDeletePeer = async (peer: HistoricalPeer) => {
+    const ok = await confirmDialog({
+      title: "删除会话记录",
+      description: `删除与「${peer.displayName}」的会话记录？聊天内容不可恢复。`,
+      variant: "danger",
+      confirmLabel: "删除",
+    });
+    if (!ok) {
       return;
     }
     client.removePeer(peer.peerId);

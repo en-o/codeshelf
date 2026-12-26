@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
-import { ToolPanelHeader } from "./index";
+import { ToolPanelHeader } from "./ToolPanelHeader";
 import { showToast } from "@/components/ui/Toast";
 import {
   getClipboardHistory,

@@ -5,11 +5,11 @@ use crate::error::AppResult;
 use crate::storage;
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::Mutex;
 use tokio::time::{sleep, Duration};
 
@@ -75,25 +75,28 @@ fn load_tasks_from_file() -> AppResult<HashMap<String, DownloadTask>> {
     Ok(result)
 }
 
-/// 保存下载任务到文件
+/// 保存下载任务到文件（锁内仅做快照序列化，写盘放锁外执行避免阻塞进度更新）
 async fn save_tasks_to_file() -> AppResult<()> {
     let config = storage::get_storage_config()?;
     config.ensure_dirs()?;
 
-    let tasks = DOWNLOAD_TASKS.lock().await;
-    let tasks_vec: Vec<&DownloadTask> = tasks.values().collect();
-
-    // 直接保存为任务数组
-    let content = serde_json::to_string(&tasks_vec)
-        .map_err(|e| crate::error::AppError::from(format!("序列化下载任务失败: {}", e)))?;
+    let (content, count) = {
+        let tasks = DOWNLOAD_TASKS.lock().await;
+        let tasks_vec: Vec<&DownloadTask> = tasks.values().collect();
+        let content = serde_json::to_string(&tasks_vec)
+            .map_err(|e| crate::error::AppError::from(format!("序列化下载任务失败: {}", e)))?;
+        (content, tasks.len())
+    };
 
     let path = config.download_tasks_file();
     log::info!("保存下载任务到: {:?}", path);
 
-    crate::storage::write_atomic(&path, content)
+    tokio::task::spawn_blocking(move || crate::storage::write_atomic(&path, content))
+        .await
+        .map_err(|e| crate::error::AppError::from(format!("写入下载任务线程失败: {}", e)))?
         .map_err(|e| crate::error::AppError::from(format!("写入下载任务失败: {}", e)))?;
 
-    log::info!("下载任务保存成功，共 {} 个任务", tasks.len());
+    log::info!("下载任务保存成功，共 {} 个任务", count);
     Ok(())
 }
 
@@ -170,9 +173,10 @@ pub async fn start_download(config: DownloadConfig) -> AppResult<String> {
     }
 
     // 初始化取消标志
+    let cancel_flag = Arc::new(AtomicBool::new(false));
     {
         let mut flags = DOWNLOAD_CANCELLED.lock().await;
-        flags.insert(task_id.clone(), Arc::new(AtomicBool::new(false)));
+        flags.insert(task_id.clone(), cancel_flag.clone());
     }
 
     // 启动下载任务
@@ -181,28 +185,34 @@ pub async fn start_download(config: DownloadConfig) -> AppResult<String> {
     let path = save_path.to_string_lossy().to_string();
 
     tokio::spawn(async move {
-        download_with_retry(&id, &url, &path, max_retries).await;
+        download_with_retry(&id, &url, &path, max_retries, cancel_flag).await;
     });
 
     Ok(task_id)
 }
 
 /// 带重试的下载
-async fn download_with_retry(task_id: &str, url: &str, save_path: &str, max_retries: u32) {
+async fn download_with_retry(
+    task_id: &str,
+    url: &str,
+    save_path: &str,
+    max_retries: u32,
+    cancel_flag: Arc<AtomicBool>,
+) {
     let mut retries = 0;
 
     loop {
         // 更新状态为下载中
         update_task_status(task_id, "downloading", None).await;
 
-        match download_file(task_id, url, save_path).await {
+        match download_file(task_id, url, save_path, &cancel_flag).await {
             Ok(_) => {
                 update_task_status(task_id, "completed", None).await;
-                return;
+                break;
             }
             Err(e) => {
                 // 检查是否被取消
-                if is_cancelled(task_id).await {
+                if cancel_flag.load(Ordering::SeqCst) || is_cancelled(task_id).await {
                     // 暂停也是通过取消标志中断下载的：此时状态已被 pause_download 置为
                     // "paused"，不能覆写成 "cancelled"，否则 resume 的 paused 校验永远不过。
                     let paused = {
@@ -215,13 +225,13 @@ async fn download_with_retry(task_id: &str, url: &str, save_path: &str, max_retr
                     if !paused {
                         update_task_status(task_id, "cancelled", Some(e.to_string())).await;
                     }
-                    return;
+                    break;
                 }
 
                 retries += 1;
                 if retries > max_retries {
                     update_task_status(task_id, "failed", Some(e.to_string())).await;
-                    return;
+                    break;
                 }
 
                 // 指数退避重试
@@ -230,21 +240,31 @@ async fn download_with_retry(task_id: &str, url: &str, save_path: &str, max_retr
             }
         }
     }
+
+    // 清理本次运行对应的取消标志（用 ptr_eq 防止误删后续 resume 新创建的标志）
+    let mut flags = DOWNLOAD_CANCELLED.lock().await;
+    if flags
+        .get(task_id)
+        .is_some_and(|existing| Arc::ptr_eq(existing, &cancel_flag))
+    {
+        flags.remove(task_id);
+    }
 }
 
 /// 执行下载
-async fn download_file(task_id: &str, url: &str, save_path: &str) -> AppResult<()> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
-        .build()
-        .map_err(|e| crate::error::AppError::from(format!("创建 HTTP 客户端失败: {}", e)))?;
+async fn download_file(
+    task_id: &str,
+    url: &str,
+    save_path: &str,
+    cancel_flag: &Arc<AtomicBool>,
+) -> AppResult<()> {
+    let client = crate::http_client::stream_download();
 
     // 检查是否存在部分下载的文件（断点续传）
-    let existing_size = if Path::new(save_path).exists() {
-        fs::metadata(save_path).map(|m| m.len()).unwrap_or(0)
-    } else {
-        0
-    };
+    let existing_size = tokio::fs::metadata(save_path)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
 
     // 先尝试 HEAD 请求获取文件大小
     let mut total_size = 0u64;
@@ -309,45 +329,44 @@ async fn download_file(task_id: &str, url: &str, save_path: &str) -> AppResult<(
 
     // 确保目录存在
     if let Some(parent) = Path::new(save_path).parent() {
-        fs::create_dir_all(parent)
+        tokio::fs::create_dir_all(parent)
+            .await
             .map_err(|e| crate::error::AppError::from(format!("创建目录失败: {}", e)))?;
     }
 
-    // 打开文件（追加模式用于断点续传）
-    let mut file = if existing_size > 0 && status.as_u16() == 206 {
-        OpenOptions::new()
+    // 异步打开文件 + 256KB 写缓冲，避免逐 chunk 同步写盘阻塞 Tokio 工作线程
+    let raw_file = if existing_size > 0 && status.as_u16() == 206 {
+        tokio::fs::OpenOptions::new()
             .append(true)
             .open(save_path)
+            .await
             .map_err(|e| crate::error::AppError::from(format!("打开文件失败: {}", e)))?
     } else {
-        File::create(save_path)
+        tokio::fs::File::create(save_path)
+            .await
             .map_err(|e| crate::error::AppError::from(format!("创建文件失败: {}", e)))?
     };
+    let mut file = BufWriter::with_capacity(256 * 1024, raw_file);
 
     // 下载数据
     let mut downloaded = existing_size;
     let mut last_update = std::time::Instant::now();
     let mut last_downloaded = downloaded;
 
-    // 克隆一份取消标志，逐 chunk 免锁读原子量
-    let cancel_flag = DOWNLOAD_CANCELLED.lock().await.get(task_id).cloned();
-
     let mut stream = response.bytes_stream();
     use futures::StreamExt;
 
     while let Some(chunk) = stream.next().await {
         // 检查是否被取消
-        let cancelled = cancel_flag
-            .as_ref()
-            .map(|f| f.load(Ordering::SeqCst))
-            .unwrap_or(false);
-        if cancelled {
+        if cancel_flag.load(Ordering::SeqCst) {
+            let _ = file.flush().await;
             return Err(crate::error::AppError::from("下载已取消".to_string()));
         }
 
         let chunk =
             chunk.map_err(|e| crate::error::AppError::from(format!("读取数据失败: {}", e)))?;
         file.write_all(&chunk)
+            .await
             .map_err(|e| crate::error::AppError::from(format!("写入文件失败: {}", e)))?;
 
         downloaded += chunk.len() as u64;
@@ -378,6 +397,11 @@ async fn download_file(task_id: &str, url: &str, save_path: &str) -> AppResult<(
             last_downloaded = downloaded;
         }
     }
+
+    // 刷盘确保 BufWriter 缓冲区全部写入磁盘
+    file.flush()
+        .await
+        .map_err(|e| crate::error::AppError::from(format!("刷新文件缓冲区失败: {}", e)))?;
 
     // 最终更新 - 确保 total_size 也被设置（对于不返回 Content-Length 的服务器）
     {
@@ -471,9 +495,10 @@ pub async fn resume_download(task_id: String) -> AppResult<()> {
     };
 
     // 重置取消标志
+    let cancel_flag = Arc::new(AtomicBool::new(false));
     {
         let mut flags = DOWNLOAD_CANCELLED.lock().await;
-        flags.insert(task_id.clone(), Arc::new(AtomicBool::new(false)));
+        flags.insert(task_id.clone(), cancel_flag.clone());
     }
 
     // 重新启动下载，沿用创建时配置的重试次数
@@ -483,7 +508,7 @@ pub async fn resume_download(task_id: String) -> AppResult<()> {
     let max_retries = task.max_retries;
 
     tokio::spawn(async move {
-        download_with_retry(&id, &url, &path, max_retries).await;
+        download_with_retry(&id, &url, &path, max_retries, cancel_flag).await;
     });
 
     Ok(())
@@ -560,11 +585,23 @@ pub async fn clear_completed_downloads() -> AppResult<u32> {
 
     let mut tasks = DOWNLOAD_TASKS.lock().await;
     let initial_count = tasks.len();
+    let removed_ids: Vec<String> = tasks
+        .iter()
+        .filter(|(_, task)| task.status == "completed" || task.status == "failed")
+        .map(|(id, _)| id.clone())
+        .collect();
 
     tasks.retain(|_, task| task.status != "completed" && task.status != "failed");
 
     let removed_count = (initial_count - tasks.len()) as u32;
     drop(tasks);
+
+    if !removed_ids.is_empty() {
+        let mut flags = DOWNLOAD_CANCELLED.lock().await;
+        for id in &removed_ids {
+            flags.remove(id);
+        }
+    }
 
     // 持久化保存
     if removed_count > 0 {

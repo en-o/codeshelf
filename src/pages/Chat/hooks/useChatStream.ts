@@ -71,6 +71,49 @@ export function useChatStream() {
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     let cancelled = false;
+    let rafId: number | null = null;
+    let fallbackTimer: number | null = null;
+    let dirtyDelta = false;
+    let dirtyThinking = false;
+    let pendingThinkingDelta = "";
+
+    const cancelScheduledFlush = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+
+    const flushPending = () => {
+      cancelScheduledFlush();
+      if (cancelled) return;
+      const cbs = callbacksRef.current;
+      if (dirtyThinking) {
+        const chunk = pendingThinkingDelta;
+        pendingThinkingDelta = "";
+        dirtyThinking = false;
+        setThinkingBuffer(thinkingBufferRef.current);
+        if (chunk) cbs?.onThinking(chunk);
+      }
+      if (dirtyDelta) {
+        dirtyDelta = false;
+        cbs?.onDelta(streamBufferRef.current, thinkingBufferRef.current);
+      }
+    };
+
+    const scheduleFlush = () => {
+      if (rafId !== null || fallbackTimer !== null) return;
+      if (document.hidden) {
+        fallbackTimer = window.setTimeout(flushPending, 40);
+      } else {
+        rafId = requestAnimationFrame(flushPending);
+      }
+    };
+
     listenerReadyRef.current = listen<StreamEvent>("chat-stream", (event) => {
       if (cancelled) return;
       const payload = event.payload;
@@ -78,6 +121,10 @@ export function useChatStream() {
       if (payload.requestId !== requestIdRef.current) return;
       const cbs = callbacksRef.current;
       if (payload.error) {
+        cancelScheduledFlush();
+        dirtyDelta = false;
+        dirtyThinking = false;
+        pendingThinkingDelta = "";
         cbs?.onError(payload.error);
         setStreaming(false);
         streamingRef.current = false;
@@ -86,14 +133,17 @@ export function useChatStream() {
       }
       if (payload.thinkingDelta) {
         thinkingBufferRef.current += payload.thinkingDelta;
-        setThinkingBuffer(thinkingBufferRef.current);
-        cbs?.onThinking(payload.thinkingDelta);
+        pendingThinkingDelta += payload.thinkingDelta;
+        dirtyThinking = true;
+        scheduleFlush();
       }
       if (payload.delta) {
         streamBufferRef.current += payload.delta;
-        cbs?.onDelta(streamBufferRef.current, thinkingBufferRef.current);
+        dirtyDelta = true;
+        scheduleFlush();
       }
       if (payload.toolCallDelta) {
+        flushPending();
         const { index, id, name, argumentsDelta } = payload.toolCallDelta;
         const calls = toolCallsRef.current;
         while (calls.length <= index) calls.push({ id: "", name: "", arguments: "" });
@@ -104,6 +154,7 @@ export function useChatStream() {
         cbs?.onToolCallDelta?.(calls.slice());
       }
       if (payload.done) {
+        flushPending();
         const finalContent = streamBufferRef.current;
         const finalThinking = thinkingBufferRef.current;
         const finalCalls = toolCallsRef.current.filter((c) => c.id || c.name);
@@ -119,6 +170,7 @@ export function useChatStream() {
     });
     return () => {
       cancelled = true;
+      cancelScheduledFlush();
       if (unlisten) unlisten();
       listenerReadyRef.current = null;
     };

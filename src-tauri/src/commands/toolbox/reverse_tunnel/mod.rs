@@ -22,7 +22,6 @@ use once_cell::sync::Lazy;
 use russh::client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
@@ -232,6 +231,8 @@ pub(super) struct ReverseClient {
     /// 主机密钥校验用（策略与正向隧道共用，见 `super::ssh_hostkey`）
     pub(super) ssh_host: String,
     pub(super) ssh_port: u16,
+    /// 入站并发连接限流信号量，防止公网连接洪峰耗尽文件描述符与内存
+    pub(super) conn_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 /// 监督器共享的「当前 SSH 句柄」槽；重连时整体替换。
@@ -259,20 +260,7 @@ fn load_tunnels_from_file() -> AppResult<HashMap<String, ReverseTunnel>> {
     let config = storage::get_storage_config()?;
     let path = config.reverse_tunnels_file();
 
-    if !path.exists() {
-        return Ok(HashMap::new());
-    }
-
-    let content = fs::read_to_string(&path)
-        .map_err(|e| crate::error::AppError::from(format!("读取内网穿透隧道失败: {}", e)))?;
-
-    let arr: Vec<ReverseTunnel> = match serde_json::from_str(&content) {
-        Ok(v) => v,
-        Err(e) => {
-            log::error!("解析内网穿透隧道 JSON 失败: {}", e);
-            Vec::new()
-        }
-    };
+    let arr: Vec<ReverseTunnel> = storage::load_json_or_default(&path, "内网穿透隧道")?;
 
     let mut map = HashMap::new();
     for mut t in arr {
@@ -294,13 +282,17 @@ pub(super) async fn save_tunnels_to_file() -> AppResult<()> {
     let config = storage::get_storage_config()?;
     config.ensure_dirs()?;
 
-    let tunnels = REVERSE_TUNNELS.lock().await;
-    let data: Vec<&ReverseTunnel> = tunnels.values().collect();
-    let content = serde_json::to_string(&data)
-        .map_err(|e| crate::error::AppError::from(format!("序列化内网穿透隧道失败: {}", e)))?;
+    let content = {
+        let tunnels = REVERSE_TUNNELS.lock().await;
+        let data: Vec<&ReverseTunnel> = tunnels.values().collect();
+        serde_json::to_string(&data)
+            .map_err(|e| crate::error::AppError::from(format!("序列化内网穿透隧道失败: {}", e)))?
+    };
 
     let path = config.reverse_tunnels_file();
-    crate::storage::write_atomic(&path, content)
+    tokio::task::spawn_blocking(move || crate::storage::write_atomic(&path, content))
+        .await
+        .map_err(|e| crate::error::AppError::from(format!("写入内网穿透隧道线程失败: {}", e)))?
         .map_err(|e| crate::error::AppError::from(format!("写入内网穿透隧道失败: {}", e)))?;
 
     Ok(())

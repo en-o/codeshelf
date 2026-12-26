@@ -381,19 +381,11 @@ pub(super) async fn run_reconnect_supervisor(
     log::info!("SSH 隧道 {} 监督任务退出", tunnel_id);
 }
 
-/// 探测 SSH 会话是否存活：
-/// - is_closed() 立即判死
-/// - 开一个 session 通道：成功=活；被服务端策略拒绝(ChannelOpenFailure)=活；其余/超时=死
+/// 探测 SSH 会话是否存活（与 reverse_tunnel 对齐）：
+/// 依靠 russh 内置 keepalive 维护底层心跳并检测死连接，这里只查 `is_closed()`，
+/// 避免每 5s 主动打开无用 session 通道（部分仅允许转发的服务器会拒绝或误杀）。
 async fn is_session_alive(h: &client::Handle<SshClient>) -> bool {
-    if h.is_closed() {
-        return false;
-    }
-    match timeout(Duration::from_secs(3), h.channel_open_session()).await {
-        Ok(Ok(_ch)) => true, // _ch drop 时发送 close
-        Ok(Err(russh::Error::ChannelOpenFailure(_))) => true, // 仅被策略拒绝，连接仍活
-        Ok(Err(_)) => false, // Disconnect / SendError / HUP / *Timeout 等
-        Err(_) => false,     // 探测超时 -> 视为死
-    }
+    !h.is_closed()
 }
 
 async fn set_status(tunnel_id: &str, status: &str) {

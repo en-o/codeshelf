@@ -49,7 +49,6 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         // Project
         project::get_projects,
         project::create_project,
-        project::add_project_by_path,
         shell_integration::get_shell_context_menu_state,
         shell_integration::set_shell_context_menu,
         project::update_project,
@@ -264,7 +263,6 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         chat::list_compactions,
         chat::get_compaction,
         chat::chat_stream,
-        chat::chat_complete,
         chat::chat_cancel,
         // ApiChat
         api_chat::list_api_groups,
@@ -284,7 +282,6 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         api_chat::fetch_api_document_url,
         // Storage admin
         storage_admin::get_startup_status,
-        storage_admin::list_data_backups,
         storage_admin::restore_from_backup,
         // MCP gateway
         mcp_gateway::mcp_gateway_status,
@@ -334,7 +331,6 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         settings::get_ui_state,
         settings::save_ui_state,
         settings::get_notifications,
-        settings::save_notifications,
         settings::add_notification,
         settings::remove_notification,
         settings::clear_notifications,
@@ -352,10 +348,8 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         resume::get_resumes,
         resume::save_resumes,
         resume_docx::export_resume_docx,
-        resume::llm_proxy_request,
         // Resume Agent V3 (Node sidecar + TS Deep Agents)
         resume_node_agent::run_resume_deep_agent,
-        resume_node_agent::generate_resume_from_knowledge,
         resume_node_agent::generate_resume_fragment,
         resume_node_agent::cancel_resume_deep_agent,
         resume_node_agent::get_resume_agent_runs,

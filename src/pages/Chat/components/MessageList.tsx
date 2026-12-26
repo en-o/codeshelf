@@ -26,10 +26,20 @@ export function MessageList({
   onDelete,
   endpointLookup,
 }: MessageListProps) {
-  const endRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
+
+  const handleScroll = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = containerRef.current;
+    if (!el || !pinnedToBottomRef.current) return;
+    // 流式输出期间直接设置 scrollTop 吸底，避免每个 token 触发 smooth 动画造成布局抖动和抢滚动条
+    el.scrollTop = el.scrollHeight;
   }, [messages, thinkingBuffer]);
 
   const lastAssistantIdx = (() => {
@@ -44,7 +54,11 @@ export function MessageList({
   );
 
   return (
-    <div className="flex-1 space-y-4 overflow-auto overflow-x-hidden pb-4 min-w-0">
+    <div
+      ref={containerRef}
+      onScroll={handleScroll}
+      className="flex-1 space-y-4 overflow-auto overflow-x-hidden pb-4 min-w-0"
+    >
       {messages.map((msg, idx) => (
         <MessageItem
           key={msg.id}
@@ -52,11 +66,11 @@ export function MessageList({
           streaming={streaming}
           streamingThisMessage={streaming && idx === lastAssistantIdx && msg.role === "assistant"}
           isLastAssistant={idx === lastAssistantIdx}
-          onCopy={() => onCopy(msg)}
-          onEditUser={(next) => onEditUser(msg, next)}
-          onRegenerate={() => onRegenerateAssistant(msg)}
-          onRetry={() => onRetryUser(msg)}
-          onDelete={() => onDelete(msg)}
+          onCopy={onCopy}
+          onEditUser={onEditUser}
+          onRegenerate={onRegenerateAssistant}
+          onRetry={onRetryUser}
+          onDelete={onDelete}
           endpointLookup={endpointLookup}
         />
       ))}
@@ -68,7 +82,6 @@ export function MessageList({
           </div>
         </div>
       )}
-      <div ref={endRef} />
     </div>
   );
 }

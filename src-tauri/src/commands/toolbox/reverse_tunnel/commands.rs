@@ -197,6 +197,9 @@ pub async fn start_reverse_tunnel(tunnel_id: String) -> AppResult<()> {
     let controller = Arc::new(ReverseTunnelController::new());
     {
         let mut controllers = REVERSE_CONTROLLERS.lock().await;
+        if controllers.contains_key(&tunnel_id) {
+            return Err(crate::error::AppError::from("隧道已在运行中".to_string()));
+        }
         controllers.insert(tunnel_id.clone(), controller.clone());
     }
 

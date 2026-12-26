@@ -35,6 +35,10 @@ const DEFAULT_IGNORE = [
 ];
 
 const MAX_READ_CHARS = 80_000;
+const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_WALK_DEPTH = 32;
+const MAX_WALK_ENTRIES = 20_000;
+const MAX_GLOB_RESULTS = 1000;
 const MAX_GREP_MATCHES = 300;
 const MAX_EXECUTE_OUTPUT = 120_000;
 
@@ -103,6 +107,7 @@ export class ResumeProjectBackend implements SandboxBackendProtocolV2 {
         const regex = globToRegex(pattern);
         const files: FileInfo[] = [];
         await this.walk(base.fullPath, async (full, stat) => {
+          if (files.length >= MAX_GLOB_RESULTS) return false;
           const rel = this.toRel(full);
           if (!regex.test(rel) && !regex.test(`/${rel}`)) return;
           files.push({
@@ -111,8 +116,9 @@ export class ResumeProjectBackend implements SandboxBackendProtocolV2 {
             size: Number(stat.size),
             modified_at: stat.mtime.toISOString(),
           });
+          if (files.length >= MAX_GLOB_RESULTS) return false;
         });
-        return { files: files.slice(0, 1000) };
+        return { files };
       },
     });
   }
@@ -171,17 +177,20 @@ export class ResumeProjectBackend implements SandboxBackendProtocolV2 {
         const include = includeGlob ? globToRegex(includeGlob) : null;
         const matches: GrepMatch[] = [];
         await this.walk(base.fullPath, async (full, stat) => {
-          if (matches.length >= MAX_GREP_MATCHES || stat.isDirectory()) return;
+          if (matches.length >= MAX_GREP_MATCHES) return false;
+          if (stat.isDirectory() || stat.size > MAX_TEXT_FILE_BYTES) return;
           const rel = this.toRel(full);
           if (include && !include.test(rel) && !include.test(`/${rel}`)) return;
           if (await looksBinary(full)) return;
           const content = await fs.readFile(full, "utf8").catch(() => "");
           const lines = content.split(/\r?\n/);
-          lines.forEach((line, index) => {
-            if (matches.length < MAX_GREP_MATCHES && line.includes(pattern)) {
+          for (let index = 0; index < lines.length; index += 1) {
+            const line = lines[index];
+            if (line.includes(pattern)) {
               matches.push({ path: `/${rel}`, line: index + 1, text: line });
+              if (matches.length >= MAX_GREP_MATCHES) return false;
             }
-          });
+          }
         });
         return { matches };
       },
@@ -285,18 +294,18 @@ export class ResumeProjectBackend implements SandboxBackendProtocolV2 {
     if (!stat) return { error: "file_not_found" };
     if (stat.isDirectory()) return { error: "is_directory" };
     if (await looksBinary(checked.fullPath)) return { error: "binary_file" };
-    const raw = await fs.readFile(checked.fullPath, "utf8").catch((err) => {
+    const raw = await readUtf8Capped(checked.fullPath, MAX_TEXT_FILE_BYTES).catch((err) => {
       if (isNotFound(err)) return null;
       throw err;
     });
     if (raw === null) return { error: "file_not_found" };
-    const lines = raw.split(/\r?\n/);
+    const lines = raw.text.split(/\r?\n/);
     const selected = lines.slice(Math.max(0, offset), Math.max(0, offset) + Math.max(1, limit));
     const withLineNumbers = selected
       .map((line, index) => `${offset + index + 1}: ${line}`)
-      .join("\n");
+      .join("\n") + (raw.truncated ? "\n[file exceeds 2MB cap, truncated]" : "");
     const limited = limitText(withLineNumbers, MAX_READ_CHARS);
-    this.totalReadChars += [...limited.text].length;
+    this.totalReadChars += limited.text.length;
     return { content: limited.text, mimeType: "text/plain" };
   }
 
@@ -360,22 +369,35 @@ export class ResumeProjectBackend implements SandboxBackendProtocolV2 {
     return this.ig.ignores(isDir && !safeRel.endsWith("/") ? `${safeRel}/` : safeRel);
   }
 
-  private async walk(root: string, visit: (fullPath: string, stat: Stats) => Promise<void>): Promise<void> {
-    const stat = await fs.stat(root).catch((err) => {
+  private async walk(
+    root: string,
+    visit: (fullPath: string, stat: Stats) => Promise<boolean | void>,
+    depth = 0,
+    budget = { visited: 0, stopped: false },
+  ): Promise<void> {
+    if (budget.stopped || depth > MAX_WALK_DEPTH || budget.visited >= MAX_WALK_ENTRIES) return;
+    // 用 lstat 不跟随符号链接，彻底避免循环 symlink 引发无限递归/OOM
+    const stat = await fs.lstat(root).catch((err) => {
       if (isNotFound(err)) return null;
       throw err;
     });
-    if (!stat) return;
+    if (!stat || stat.isSymbolicLink()) return;
+    budget.visited += 1;
     const rel = this.toRel(root);
     if (rel && this.isIgnored(rel, stat.isDirectory())) return;
-    await visit(root, stat);
+    const cont = await visit(root, stat);
+    if (cont === false) {
+      budget.stopped = true;
+      return;
+    }
     if (!stat.isDirectory()) return;
     const entries = await fs.readdir(root).catch((err) => {
       if (isNotFound(err)) return [];
       throw err;
     });
     for (const entry of entries) {
-      await this.walk(path.join(root, entry), visit);
+      if (budget.stopped || budget.visited >= MAX_WALK_ENTRIES) break;
+      await this.walk(path.join(root, entry), visit, depth + 1, budget);
     }
   }
 }
@@ -403,10 +425,43 @@ function globToRegex(glob: string): RegExp {
   return new RegExp(`^${escaped}$`);
 }
 
+/** 只读取前 4KB 判断是否为二进制文件，避免 fs.readFile 把大文件整份读入 V8 堆导致 OOM。 */
 async function looksBinary(file: string): Promise<boolean> {
-  const buf = await fs.readFile(file).catch(() => Buffer.alloc(0));
-  const sample = buf.subarray(0, Math.min(buf.length, 4096));
-  return sample.includes(0);
+  let handle: fs.FileHandle | null = null;
+  try {
+    handle = await fs.open(file, "r");
+    const buf = Buffer.allocUnsafe(4096);
+    const { bytesRead } = await handle.read(buf, 0, 4096, 0);
+    return buf.subarray(0, bytesRead).includes(0);
+  } catch {
+    return false;
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+  }
+}
+
+/** 有上限读取 UTF-8 文本，防止超大日志文件/打包产物撑爆 V8 堆。 */
+async function readUtf8Capped(file: string, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
+  let handle: fs.FileHandle | null = null;
+  try {
+    handle = await fs.open(file, "r");
+    const st = await handle.stat();
+    const toRead = Math.min(Number(st.size), maxBytes);
+    const buf = Buffer.allocUnsafe(toRead);
+    let offset = 0;
+    while (offset < toRead) {
+      const { bytesRead } = await handle.read(buf, offset, toRead - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    const decoder = new TextDecoder("utf-8", { fatal: false });
+    return {
+      text: decoder.decode(buf.subarray(0, offset)),
+      truncated: Number(st.size) > maxBytes,
+    };
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+  }
 }
 
 function isNotFound(err: unknown): boolean {

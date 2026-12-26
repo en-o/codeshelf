@@ -29,9 +29,70 @@ pub async fn run_migrations(data_dir: &Path) -> AppResult<()> {
         run_v1(data_dir).await?;
         set_schema_version(1).await?;
         log::info!("v1 迁移完成，schema_version=1");
+    }
+    if current < 2 {
+        log::info!("数据库 schema_version={}，开始执行 v2 迁移（剪贴板哈希索引）", current);
+        run_v2().await?;
+        set_schema_version(2).await?;
+        log::info!("v2 迁移完成，schema_version=2");
     } else {
         log::debug!("数据库 schema_version={}，无迁移待执行", current);
     }
+
+    Ok(())
+}
+
+/// v2 迁移：为 `clipboard_entries` 补充确定性 `content_hash` 列与索引，
+/// 彻底消除每次复制触发的全表大文本扫描。
+async fn run_v2() -> AppResult<()> {
+    // 幂等添加列（若列已存在则忽略 duplicate column 错误）
+    if let Err(e) = sqlx::query("ALTER TABLE clipboard_entries ADD COLUMN content_hash INTEGER")
+        .execute(pool())
+        .await
+    {
+        let msg = e.to_string();
+        if !msg.contains("duplicate column") {
+            return Err(crate::error::AppError::from(format!(
+                "v2 迁移添加 content_hash 列失败: {}",
+                e
+            )));
+        }
+    }
+
+    // 回填已有记录的哈希（单事务批量更新）
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, content FROM clipboard_entries WHERE content_hash IS NULL")
+            .fetch_all(pool())
+            .await
+            .map_err(|e| crate::error::AppError::from(format!("v2 读取剪贴板回填失败: {}", e)))?;
+
+    if !rows.is_empty() {
+        let mut tx = pool()
+            .begin()
+            .await
+            .map_err(|e| crate::error::AppError::from(format!("v2 开启事务失败: {}", e)))?;
+        for (id, content) in rows {
+            let h = crate::commands::toolbox::clipboard::compute_content_hash_i64(&content);
+            sqlx::query("UPDATE clipboard_entries SET content_hash = ? WHERE id = ?")
+                .bind(h)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| {
+                    crate::error::AppError::from(format!("v2 回填剪贴板哈希失败: {}", e))
+                })?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| crate::error::AppError::from(format!("v2 提交事务失败: {}", e)))?;
+    }
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_clipboard_content_hash ON clipboard_entries(content_hash)",
+    )
+    .execute(pool())
+    .await
+    .map_err(|e| crate::error::AppError::from(format!("v2 创建剪贴板哈希索引失败: {}", e)))?;
 
     Ok(())
 }

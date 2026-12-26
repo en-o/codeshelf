@@ -1,15 +1,16 @@
-import { useState, useEffect } from "react";
+import { memo, useState, useEffect } from "react";
 import { Plus, Copy, FolderOpen, Terminal, Trash2 } from "lucide-react";
 import type { Project, GitStatus } from "@/types";
-import { getGitStatus, getRemotes } from "@/services/git";
+import { getCachedProjectGitSummary } from "@/services/git/gitStatusCache";
 import { openInTerminal, openInExplorer, openInEditor, toggleFavorite, removeProject, deleteProjectDirectory, updateProject } from "@/services/db";
 import { DeleteConfirmDialog } from "./DeleteConfirmDialog";
 import { LabelSelector } from "./LabelSelector";
 import { EditorContextMenu } from "./EditorContextMenu";
 import { TerminalContextMenu } from "./TerminalContextMenu";
 import { useEditorsStore } from "@/stores/editorsStore";
-import { useProjectsStore } from "@/stores/projectsStore";
 import { getEditorForProject, getEditorConfigForProject, getEditorIcon } from "@/utils/editor";
+import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 
 interface ProjectCardProps {
   project: Project;
@@ -18,7 +19,7 @@ interface ProjectCardProps {
   onDelete?: (projectId: string) => void;
 }
 
-export function ProjectCard({ project, onUpdate, onShowDetail, onDelete }: Omit<ProjectCardProps, "viewMode">) {
+export const ProjectCard = memo(function ProjectCard({ project, onUpdate, onShowDetail, onDelete }: Omit<ProjectCardProps, "viewMode">) {
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   /**
    * Git 状态必须是四态，不能只有「有修改 / 无修改」。
@@ -38,45 +39,41 @@ export function ProjectCard({ project, onUpdate, onShowDetail, onDelete }: Omit<
   const terminalConfig = useEditorsStore((s) => s.terminalConfig);
   const editors = useEditorsStore((s) => s.editors);
 
-  // 从 store 读取最新的 project 数据（解决切换编辑器后不刷新的问题）
-  const storeProject = useProjectsStore((state) => state.projects.find((p) => p.id === project.id)) || project;
+  const storeProject = project;
 
   useEffect(() => {
-    loadGitInfo();
-  }, [project.path]);
-
-  async function loadGitInfo() {
+    let cancelled = false;
     setGitState("loading");
-    try {
-      const [status, remotes] = await Promise.all([
-        getGitStatus(project.path),
-        getRemotes(project.path),
-      ]);
-      setGitStatus(status);
-
-      // Determine remote type
-      if (remotes.length > 0) {
-        const url = remotes[0].url.toLowerCase();
-        if (url.includes("github.com")) {
-          setRemoteType("github");
-        } else if (url.includes("gitee.com")) {
-          setRemoteType("gitee");
-        } else if (url.includes("gitlab")) {
-          setRemoteType("gitlab");
+    getCachedProjectGitSummary(project.path)
+      .then(({ status, remotes }) => {
+        if (cancelled) return;
+        setGitStatus(status);
+        if (remotes.length > 0) {
+          const url = remotes[0].url.toLowerCase();
+          if (url.includes("github.com")) {
+            setRemoteType("github");
+          } else if (url.includes("gitee.com")) {
+            setRemoteType("gitee");
+          } else if (url.includes("gitlab")) {
+            setRemoteType("gitlab");
+          } else {
+            setRemoteType("other");
+          }
         } else {
-          setRemoteType("other");
+          setRemoteType("none");
         }
-      } else {
-        setRemoteType("none");
-      }
-      setGitState("ok");
-    } catch (error) {
-      // git 不存在 / 目录不可访问 / 不是仓库 —— 都不是「无修改」
-      console.error("Failed to load git info:", error);
-      setGitStatus(null);
-      setGitState("error");
-    }
-  }
+        setGitState("ok");
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        console.error("Failed to load git info:", error);
+        setGitStatus(null);
+        setGitState("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [project.path]);
 
   async function handleToggleFavorite(e: React.MouseEvent) {
     e.stopPropagation();
@@ -96,7 +93,7 @@ export function ProjectCard({ project, onUpdate, onShowDetail, onDelete }: Omit<
       await openInTerminal(project.path, termType, terminalConfig.customPath, termPath);
     } catch (error) {
       console.error("Failed to open terminal:", error);
-      alert("打开终端失败：" + error);
+      showToast("error", "打开终端失败", errMsg(error));
     }
   }
 
@@ -106,7 +103,7 @@ export function ProjectCard({ project, onUpdate, onShowDetail, onDelete }: Omit<
       await openInExplorer(project.path);
     } catch (error) {
       console.error("Failed to open explorer:", error);
-      alert("打开文件夹失败：" + error);
+      showToast("error", "打开文件夹失败", errMsg(error));
     }
   }
 
@@ -117,7 +114,7 @@ export function ProjectCard({ project, onUpdate, onShowDetail, onDelete }: Omit<
       await openInEditor(project.path, editorPath);
     } catch (error) {
       console.error("Failed to open editor:", error);
-      alert("打开编辑器失败：" + error);
+      showToast("error", "打开编辑器失败", errMsg(error));
     }
   }
 
@@ -151,7 +148,7 @@ export function ProjectCard({ project, onUpdate, onShowDetail, onDelete }: Omit<
       setShowDeleteDialog(false);
     } catch (error) {
       console.error("Failed to delete project:", error);
-      alert("删除失败：" + error);
+      showToast("error", "删除失败", errMsg(error));
     }
   }
 
@@ -162,7 +159,7 @@ export function ProjectCard({ project, onUpdate, onShowDetail, onDelete }: Omit<
       setShowLabelModal(false);
     } catch (error) {
       console.error("Failed to update labels:", error);
-      alert("更新标签失败：" + error);
+      showToast("error", "更新标签失败", errMsg(error));
     }
   }
 
@@ -383,4 +380,4 @@ export function ProjectCard({ project, onUpdate, onShowDetail, onDelete }: Omit<
       )}
     </>
   );
-}
+});

@@ -20,6 +20,8 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
+import { invoke } from "@tauri-apps/api/core";
 import { useProjectsStore } from "@/stores/projectsStore";
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import { useUiStore } from "@/stores/uiStore";
@@ -43,7 +45,7 @@ import {
 } from "@/services/resume/preferences";
 import { Button, showToast } from "@/components/ui";
 import { EmptyState } from "@/components/common";
-import { ToolPanelHeader } from "../index";
+import { ToolPanelHeader } from "../ToolPanelHeader";
 import { KnowledgePanel } from "./KnowledgePanel";
 import { PromptConfigDialog } from "./PromptConfigDialog";
 import { ResumePanelV2 } from "./ResumePanelV2";
@@ -71,7 +73,7 @@ function shortPath(full: string): string {
 
 export function ResumeGenerator({ onBack }: ResumeGeneratorProps) {
   const projects = useProjectsStore((s) => s.projects);
-  const { aiProviders } = useAiProvidersStore();
+  const aiProviders = useAiProvidersStore((s) => s.aiProviders);
   const setCurrentPage = useUiStore((s) => s.setCurrentPage);
   const sensitiveFilePatterns = useSettingsStore((s) => s.sensitiveFilePatterns);
   const {
@@ -80,7 +82,16 @@ export function ResumeGenerator({ onBack }: ResumeGeneratorProps) {
     savedResumes,
     setSavedResumes,
     clearResumeRun,
-  } = useResumeStore();
+  } = useResumeStore(
+    useShallow((s) => ({
+      knowledgeDocs: s.knowledgeDocs,
+      loadAllKnowledgeFromDisk: s.loadAllKnowledgeFromDisk,
+      savedResumes: s.savedResumes,
+      setSavedResumes: s.setSavedResumes,
+      clearResumeRun: s.clearResumeRun,
+    }))
+  );
+  const [resumesLoaded, setResumesLoaded] = useState(() => savedResumes.length > 0);
 
   const [view, setView] = useState<View>(() =>
     savedResumes.length > 0 ? "history" : "workflow"
@@ -105,6 +116,29 @@ export function ResumeGenerator({ onBack }: ResumeGeneratorProps) {
   );
   // 切换面板的展开/折叠
   const [pickerOpen, setPickerOpen] = useState(false);
+
+  // 按需懒加载已保存简历（避免在应用冷启时常驻大体积简历与头像数据）
+  useEffect(() => {
+    if (resumesLoaded) return;
+    let cancelled = false;
+    invoke<unknown[]>("get_resumes")
+      .then((list) => {
+        if (cancelled) return;
+        const normalized = Array.isArray(list) ? list : [];
+        setSavedResumes(normalized);
+        setResumesLoaded(true);
+        if (normalized.length > 0) {
+          setView((cur) => (cur === "workflow" ? "history" : cur));
+        }
+      })
+      .catch((err) => {
+        console.error("加载已保存简历失败:", err);
+        if (!cancelled) setResumesLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [resumesLoaded, setSavedResumes]);
 
   // 启动加载磁盘上已有的背景知识
   useEffect(() => {

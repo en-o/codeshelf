@@ -73,6 +73,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
   // 否则慢仓库的响应会晚到并覆盖新项目的数据，而操作 handler 已经指向新路径了，
   // 结果就是拿旧仓库的 commit hash / 文件名去对新仓库做 discard / revert / cherry-pick。
   const loadTokenRef = useRef(0);
+  const hadSearchQueryRef = useRef(false);
   const isStale = (token: number) => loadTokenRef.current !== token;
 
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
@@ -201,9 +202,12 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
     savePreferredRemote(project.id, name);
   }
 
-  // 当切换远程仓库时，重新获取提交历史
+  // 当用户手动切换远程仓库时才重新获取提交历史（初次进入已由 loadProjectDetails 拉取，避免重复 IPC）
+  const prevRemoteRef = useRef<string | null>(null);
   useEffect(() => {
-    if (commitView === "history" && currentRemote && gitStatus?.branch) {
+    const prev = prevRemoteRef.current;
+    prevRemoteRef.current = currentRemote;
+    if (prev !== null && currentRemote && prev !== currentRemote && commitView === "history" && gitStatus?.branch) {
       loadCommitHistory();
     }
   }, [currentRemote, gitStatus?.branch, historyLimit, commitView]);
@@ -215,9 +219,14 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
 
     const query = searchQuery.trim();
     if (!query) {
-      loadCommitHistory();
+      // 只有此前搜索过再清空时才重新拉取，避免首次挂载与 loadProjectDetails 重复调用 getCommitHistory
+      if (hadSearchQueryRef.current) {
+        hadSearchQueryRef.current = false;
+        loadCommitHistory();
+      }
       return;
     }
+    hadSearchQueryRef.current = true;
 
     const token = loadTokenRef.current;
     const timer = window.setTimeout(async () => {
@@ -246,13 +255,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
       setCommits(commitHistory);
     } catch (error) {
       console.error("Failed to load commit history:", error);
-      try {
-        const localCommits = await getCommitHistory(project.path, historyLimit);
-        if (isStale(token)) return;
-        setCommits(localCommits);
-      } catch {
-        if (!isStale(token)) setCommits([]);
-      }
+      if (!isStale(token)) setCommits([]);
     }
   }
 
@@ -272,7 +275,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
       setCommits([]);
       showToast("error", view === "ahead" ? "读取待推送提交失败" : "读取待拉取提交失败", "当前分支可能没有设置 upstream，或需要先执行 git fetch");
     } finally {
-      setLoading(false);
+      if (!isStale(token)) setLoading(false);
     }
   }
 
@@ -309,13 +312,7 @@ export function ProjectDetailPanel({ project, onClose, onUpdate, onSwitchProject
           if (isStale(token)) return;
           setCommits(commitHistory);
         } catch {
-          try {
-            const localCommits = await getCommitHistory(project.path, historyLimit);
-            if (isStale(token)) return;
-            setCommits(localCommits);
-          } catch {
-            if (!isStale(token)) setCommits([]);
-          }
+          if (!isStale(token)) setCommits([]);
         }
       }
     } catch (error) {

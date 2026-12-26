@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { usePolling } from "@/hooks/usePolling";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { open as shellOpen } from "@tauri-apps/plugin-shell";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
@@ -62,11 +63,14 @@ export function useLocalService() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [nginxPreview, setNginxPreview] = useState<NginxPreviewState | null>(null);
 
+  const hasRunning =
+    servers.some((s) => s.status === "running") ||
+    forwardRules.some((r) => r.status === "running");
+
   useEffect(() => {
     loadAll();
-    const interval = setInterval(() => { if (!document.hidden) loadAll(); }, 2000);
-    return () => clearInterval(interval);
   }, []);
+  usePolling(loadAll, 2000, hasRunning);
 
   async function loadAll() {
     try {

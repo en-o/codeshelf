@@ -13,7 +13,6 @@ use crate::storage;
 use once_cell::sync::Lazy;
 use russh::client;
 use std::collections::HashMap;
-use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
@@ -164,24 +163,7 @@ fn load_tunnels_from_file() -> AppResult<HashMap<String, SshTunnel>> {
 
     log::info!("加载 SSH 隧道: {:?}", path);
 
-    if !path.exists() {
-        return Ok(HashMap::new());
-    }
-
-    let content = fs::read_to_string(&path)
-        .map_err(|e| crate::error::AppError::from(format!("读取 SSH 隧道失败: {}", e)))?;
-
-    let arr: Vec<SshTunnel> = match serde_json::from_str(&content) {
-        Ok(v) => v,
-        Err(e) => {
-            log::error!(
-                "解析 SSH 隧道 JSON 失败: {}, 内容: {}",
-                e,
-                &content[..content.len().min(200)]
-            );
-            Vec::new()
-        }
-    };
+    let arr: Vec<SshTunnel> = storage::load_json_or_default(&path, "SSH 隧道")?;
 
     let mut map = HashMap::new();
     for mut t in arr {
@@ -212,15 +194,20 @@ pub(super) async fn save_tunnels_to_file() -> AppResult<()> {
     let config = storage::get_storage_config()?;
     config.ensure_dirs()?;
 
-    let tunnels = SSH_TUNNELS.lock().await;
-    let data: Vec<&SshTunnel> = tunnels.values().collect();
-    let content = serde_json::to_string(&data)
-        .map_err(|e| crate::error::AppError::from(format!("序列化 SSH 隧道失败: {}", e)))?;
+    let (content, count) = {
+        let tunnels = SSH_TUNNELS.lock().await;
+        let data: Vec<&SshTunnel> = tunnels.values().collect();
+        let content = serde_json::to_string(&data)
+            .map_err(|e| crate::error::AppError::from(format!("序列化 SSH 隧道失败: {}", e)))?;
+        (content, tunnels.len())
+    };
 
     let path = config.ssh_tunnels_file();
-    crate::storage::write_atomic(&path, content)
+    tokio::task::spawn_blocking(move || crate::storage::write_atomic(&path, content))
+        .await
+        .map_err(|e| crate::error::AppError::from(format!("写入 SSH 隧道线程失败: {}", e)))?
         .map_err(|e| crate::error::AppError::from(format!("写入 SSH 隧道失败: {}", e)))?;
 
-    log::info!("SSH 隧道保存成功，共 {} 个", tunnels.len());
+    log::info!("SSH 隧道保存成功，共 {} 个", count);
     Ok(())
 }

@@ -198,7 +198,9 @@ pub async fn start_server(
             log::error!("跨设备传输服务错误: {}", e);
         }
         cleanup_task.abort();
-        discovery_task.abort();
+        // 给 mDNS 发现任务优雅退出时间执行 mdns.stop_browse + shutdown + thread.join，
+        // 避免立即 abort() 导致每次启停泄漏 mDNS 守护线程与阻塞 OS 线程。
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), discovery_task).await;
         log::info!("跨设备传输服务已停止");
     });
 
@@ -343,7 +345,10 @@ async fn run_discovery(
     stop_signal.notified().await;
     let _ = mdns.stop_browse(DISCOVERY_SERVICE_TYPE);
     let _ = mdns.shutdown();
-    let _ = discovery_thread.join();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = discovery_thread.join();
+    })
+    .await;
 }
 
 fn default_desktop_name() -> String {
@@ -458,11 +463,11 @@ async fn api_upload(
         };
         let field_name = field.name().unwrap_or("").to_string();
         if field_name == "to" {
-            if let Ok(text) = field.text().await {
+            if let Ok(text) = read_field_text_capped(field, 1024).await {
                 to = Some(text);
             }
         } else if field_name == "from" {
-            if let Ok(text) = field.text().await {
+            if let Ok(text) = read_field_text_capped(field, 1024).await {
                 if from.is_none() {
                     from = Some(text);
                 }
@@ -675,7 +680,7 @@ async fn api_file(
                 let peers = handle.state.peers.lock().await;
                 for pid in [&file.from, &file.to] {
                     if let Some(p) = peers.get(pid) {
-                        let _ = p.sender.send(ServerMessage::FileTaken {
+                        let _ = p.sender.try_send(ServerMessage::FileTaken {
                             token: token.clone(),
                         });
                     }
@@ -781,7 +786,7 @@ async fn handle_socket(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("{} #{}", default_base, short_ip_hash(&addr.ip())));
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
+    let (tx, mut rx) = mpsc::channel::<ServerMessage>(64);
 
     // 注册 peer：在锁内按当前频道已有名字去重，保证同频道默认名唯一
     let display_name = {
@@ -818,7 +823,7 @@ async fn handle_socket(
     );
 
     // 发送 welcome
-    let _ = tx.send(ServerMessage::Welcome {
+    let _ = tx.try_send(ServerMessage::Welcome {
         peer_id: peer_id.clone(),
         display_name: display_name.clone(),
     });
@@ -923,7 +928,7 @@ async fn handle_client_message(state: &AppState, sender_id: &str, msg: ClientMes
                 entry.info.display_name = final_name.clone();
                 // 回发 welcome 让发送方同步到最终名字（可能被去重为 "xxx (2)"），
                 // 避免自己看到原名、别人看到去重名的不一致
-                let _ = entry.sender.send(ServerMessage::Welcome {
+                let _ = entry.sender.try_send(ServerMessage::Welcome {
                     peer_id: sender_id.to_string(),
                     display_name: final_name,
                 });
@@ -941,7 +946,7 @@ async fn handle_client_message(state: &AppState, sender_id: &str, msg: ClientMes
             if trimmed.len() > 256 * 1024 {
                 let peers = state.peers.lock().await;
                 if let Some(sender) = peers.get(sender_id) {
-                    let _ = sender.sender.send(ServerMessage::Error {
+                    let _ = sender.sender.try_send(ServerMessage::Error {
                         message: "文本过长(超过 256KB),未发送".to_string(),
                     });
                 }
@@ -961,7 +966,7 @@ async fn handle_client_message(state: &AppState, sender_id: &str, msg: ClientMes
         ClientMessage::Ping => {
             let peers = state.peers.lock().await;
             if let Some(entry) = peers.get(sender_id) {
-                let _ = entry.sender.send(ServerMessage::Pong);
+                let _ = entry.sender.try_send(ServerMessage::Pong);
             }
         }
     }
@@ -981,7 +986,7 @@ async fn broadcast_peers(state: &AppState) {
                 v
             })
             .collect();
-        let _ = entry.sender.send(ServerMessage::Peers { peers: view });
+        let _ = entry.sender.try_send(ServerMessage::Peers { peers: view });
     }
 }
 
@@ -992,7 +997,7 @@ async fn relay_text(state: &AppState, from: &str, to: &str, text: &str) {
         .map(|e| e.info.display_name.clone())
         .unwrap_or_else(|| "Unknown".to_string());
     if let Some(target) = peers.get(to) {
-        let _ = target.sender.send(ServerMessage::Text {
+        let _ = target.sender.try_send(ServerMessage::Text {
             from: from.to_string(),
             from_name,
             text: text.to_string(),
@@ -1001,7 +1006,7 @@ async fn relay_text(state: &AppState, from: &str, to: &str, text: &str) {
     } else {
         // 通知发送方目标已下线
         if let Some(sender) = peers.get(from) {
-            let _ = sender.sender.send(ServerMessage::Error {
+            let _ = sender.sender.try_send(ServerMessage::Error {
                 message: "对方已离线".to_string(),
             });
         }
@@ -1023,7 +1028,7 @@ async fn relay_file_notice(
         .map(|e| e.info.display_name.clone())
         .unwrap_or_else(|| "Unknown".to_string());
     if let Some(target) = peers.get(to) {
-        let _ = target.sender.send(ServerMessage::File {
+        let _ = target.sender.try_send(ServerMessage::File {
             from: from.to_string(),
             from_name,
             token: token.to_string(),
@@ -1033,10 +1038,25 @@ async fn relay_file_notice(
             ts: now_ms(),
         });
     } else if let Some(sender) = peers.get(from) {
-        let _ = sender.sender.send(ServerMessage::Error {
+        let _ = sender.sender.try_send(ServerMessage::Error {
             message: "对方已离线，文件无人领取".to_string(),
         });
     }
+}
+
+/// 封顶读取 multipart 文本字段，避免 `DefaultBodyLimit::disable()` 下恶意大元数据撑爆内存。
+async fn read_field_text_capped(
+    mut field: axum::extract::multipart::Field<'_>,
+    max_bytes: usize,
+) -> Result<String, ()> {
+    let mut buf = Vec::with_capacity(max_bytes.min(256));
+    while let Ok(Some(chunk)) = field.chunk().await {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|_| ())
 }
 
 fn now_ms() -> i64 {

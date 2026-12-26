@@ -223,11 +223,6 @@ async function doInstallUpdate(): Promise<void> {
   await relaunch();
 }
 
-/** 供界面禁用按钮：当前是否有下载或安装在进行中 */
-export function isUpdateBusy(): boolean {
-  return inFlightDownload !== null || inFlightInstall !== null;
-}
-
 // 下载并安装更新（保留原有功能）
 export async function downloadAndInstallUpdate(
   onProgress?: (progress: number, total: number) => void

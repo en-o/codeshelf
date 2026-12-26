@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, RwLock};
 
@@ -109,55 +109,7 @@ async fn post_reply(
 }
 
 async fn run_llm(provider_id: &str, model_id: &str, prompt: &str) -> AppResult<String> {
-    let providers = crate::commands::settings::get_ai_providers().await?;
-    let provider = providers
-        .iter()
-        .find(|p| p.id == provider_id)
-        .ok_or_else(|| crate::error::AppError::from(format!("provider 未找到: {}", provider_id)))?;
-    let model = provider
-        .models
-        .iter()
-        .find(|m| m.id == model_id)
-        .ok_or_else(|| crate::error::AppError::from(format!("model 未找到: {}", model_id)))?;
-    let url = format!(
-        "{}/chat/completions",
-        provider.base_url.trim_end_matches('/')
-    );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| crate::error::AppError::from(e.to_string()))?;
-    let mut req = client.post(&url).json(&json!({
-        "model": model.model,
-        "messages": [{"role": "user", "content": prompt}],
-        "stream": false,
-    }));
-    if let Some(key) = provider.api_key.as_ref() {
-        if !key.trim().is_empty() {
-            req = req.bearer_auth(key);
-        }
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| crate::error::AppError::from(format!("LLM 请求失败: {}", e)))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(crate::error::AppError::from(format!(
-            "LLM {}: {}",
-            status, text
-        )));
-    }
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| crate::error::AppError::from(e.to_string()))?;
-    Ok(body
-        .pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string())
+    crate::commands::chat::complete_with_provider(provider_id, model_id, prompt).await
 }
 
 async fn tick(app: &AppHandle, settings: &AppSettings) {

@@ -1,9 +1,7 @@
 use super::types::{DockerAiGenerateInput, DockerAiGenerateOutput};
 use super::utils::{project_root, read_project_context, resolve_existing_project_file};
 use crate::error::AppResult;
-use serde_json::{json, Value};
 use std::fs;
-use std::time::Duration;
 
 fn extract_dockerfile_content(text: &str) -> String {
     if let Some(start) = text.find("```") {
@@ -97,45 +95,14 @@ pub(super) async fn generate_dockerfile_with_ai(
         read_project_context(&root)
     );
 
-    let url = format!(
-        "{}/chat/completions",
-        provider.base_url.trim_end_matches('/')
-    );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| crate::error::AppError::from(e.to_string()))?;
-    let mut req = client.post(&url).json(&json!({
-        "model": model.model,
-        "messages": [{"role": "user", "content": prompt}],
-        "stream": false
-    }));
-    if let Some(key) = provider.api_key.as_ref() {
-        if !key.trim().is_empty() {
-            req = req.bearer_auth(key);
-        }
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| crate::error::AppError::from(format!("AI 请求失败: {}", e)))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(crate::error::AppError::from(format!(
-            "AI {}: {}",
-            status, text
-        )));
-    }
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| crate::error::AppError::from(format!("AI 响应解析失败: {}", e)))?;
-    let content = body
-        .pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
+    let content = crate::commands::chat::complete_simple(
+        &provider.base_url,
+        provider.api_key.as_deref(),
+        &model.model,
+        &prompt,
+    )
+    .await?;
+    let content = content.trim();
     if content.is_empty() {
         return Err("AI 未返回 Dockerfile 内容".into());
     }

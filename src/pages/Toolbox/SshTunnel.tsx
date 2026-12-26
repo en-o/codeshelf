@@ -1,7 +1,7 @@
 import { FileDown, FileUp, Network, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui";
 import { LoadingSpinner } from "@/components/common";
-import { ToolPanelHeader } from "./index";
+import { ToolPanelHeader } from "./ToolPanelHeader";
 import { DeleteConfirmDialog } from "./ssh-tunnel/DeleteConfirmDialog";
 import { ExportDialog } from "./ssh-tunnel/ExportDialog";
 import { TestResultDialog } from "./ssh-tunnel/TestResultDialog";

@@ -39,6 +39,15 @@ pub async fn read_capped(
     Ok((out, false))
 }
 
+/// 流式读取文本响应并在 `max_bytes` 处封顶（适合错误响应体、Webhook/JSON 读取等）。
+pub async fn read_text_capped(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<(String, bool), String> {
+    let (bytes, truncated) = read_capped(resp, max_bytes).await?;
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

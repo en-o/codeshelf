@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Send, Square, CornerDownLeft, FileText, Folder } from "lucide-react";
 import { filterSlashCommands, matchSlashCommand, type SlashCommand, type SlashCommandId } from "../utils/slashCommands";
 import { SlashCommandMenu } from "./SlashCommandMenu";
+import { formatMentionPath } from "../utils/chatHelpers";
 import { listDirEntries, type MentionFileEntry } from "@/services/chat";
 
 interface ChatInputProps {
@@ -38,13 +39,6 @@ const MAX_FILES = 20;
 const MAX_DEPTH = 2;
 const MENTION_SCAN_LIMIT = 5000;
 
-function formatMentionPath(path: string): string {
-  if (/\s|"/.test(path)) {
-    return `@"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-  }
-  return `@${path}`;
-}
-
 function splitMentionPath(path: string): { name: string; parent: string } {
   const parts = path.split("/").filter(Boolean);
   const name = parts.pop() ?? path;
@@ -69,9 +63,42 @@ async function readBlobAsDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+const MAX_INLINE_IMAGE_BYTES = 1_500_000;
+const MAX_INLINE_IMAGE_DIM = 2048;
+
+async function readImageAsDataUrl(file: File): Promise<string> {
+  // 小图直接原样读取；超过 1.5MB 的超大截图/原图按 2048px 等比压缩为 JPEG，避免多 MB base64 撑爆状态与 SQLite
+  if (file.size <= MAX_INLINE_IMAGE_BYTES) {
+    return readBlobAsDataUrl(file);
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("图片解码失败"));
+      el.src = objectUrl;
+    });
+    const scale = Math.min(1, MAX_INLINE_IMAGE_DIM / Math.max(img.width || 1, img.height || 1));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return readBlobAsDataUrl(file);
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL("image/jpeg", 0.85);
+  } catch {
+    return readBlobAsDataUrl(file);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 async function convertFile(file: File, relName: string): Promise<DroppedFile | null> {
   if (IMAGE_RE.test(file.name) || file.type.startsWith("image/")) {
-    const dataUrl = await readBlobAsDataUrl(file);
+    const dataUrl = await readImageAsDataUrl(file);
     return { name: relName, kind: "image", dataUrl };
   }
   if (!TEXT_FILE_RE.test(file.name) && !file.type.startsWith("text/")) return null;

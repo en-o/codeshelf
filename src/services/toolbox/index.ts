@@ -12,7 +12,6 @@ import type {
   PortOccupation,
   ForwardRule,
   ForwardRuleInput,
-  ForwardStats,
   ServerConfig,
   ServerConfigInput,
   DockerStatus,
@@ -25,10 +24,8 @@ import type {
   DockerAiGenerateOutput,
   SshTunnel,
   SshTunnelInput,
-  SshTunnelStats,
   ReverseTunnel,
   ReverseTunnelInput,
-  ReverseTunnelStats,
   TestPortResult,
 } from "@/types/toolbox";
 
@@ -45,14 +42,6 @@ export async function stopScan(): Promise<void> {
 
 export async function getCommonPorts(): Promise<number[]> {
   return invoke("get_common_ports");
-}
-
-export async function checkPort(
-  target: string,
-  port: number,
-  timeoutMs?: number
-): Promise<ScanResult> {
-  return invoke("check_port", { target, port, timeoutMs });
 }
 
 export async function scanLocalDevPorts(): Promise<ScanResult[]> {
@@ -80,12 +69,6 @@ export async function cancelDownload(taskId: string): Promise<void> {
 
 export async function getDownloadTasks(): Promise<DownloadTask[]> {
   return invoke("get_download_tasks");
-}
-
-export async function getDownloadTask(
-  taskId: string
-): Promise<DownloadTask | null> {
-  return invoke("get_download_task", { taskId });
 }
 
 export async function clearCompletedDownloads(): Promise<number> {
@@ -152,16 +135,6 @@ export async function getForwardRules(): Promise<ForwardRule[]> {
   return invoke("get_forward_rules");
 }
 
-export async function getForwardRule(
-  ruleId: string
-): Promise<ForwardRule | null> {
-  return invoke("get_forward_rule", { ruleId });
-}
-
-export async function getForwardStats(ruleId: string): Promise<ForwardStats> {
-  return invoke("get_forward_stats", { ruleId });
-}
-
 export async function updateForwardRule(
   ruleId: string,
   input: ForwardRuleInput
@@ -199,14 +172,6 @@ export async function getSshTunnels(): Promise<SshTunnel[]> {
   return invoke("get_ssh_tunnels");
 }
 
-export async function getSshTunnel(tunnelId: string): Promise<SshTunnel | null> {
-  return invoke("get_ssh_tunnel", { tunnelId });
-}
-
-export async function getSshTunnelStats(tunnelId: string): Promise<SshTunnelStats> {
-  return invoke("get_ssh_tunnel_stats", { tunnelId });
-}
-
 export async function listSshConfigHosts(): Promise<string[]> {
   return invoke("list_ssh_config_hosts");
 }
@@ -224,10 +189,6 @@ export async function setSshTunnelGroup(
 
 export async function testSshTunnel(tunnelId: string): Promise<TestPortResult> {
   return invoke("test_ssh_tunnel", { tunnelId });
-}
-
-export async function testLocalPort(port: number): Promise<TestPortResult> {
-  return invoke("test_local_port", { port });
 }
 
 // ============== 内网穿透（反向 SSH 隧道）==============
@@ -259,18 +220,6 @@ export async function stopReverseTunnel(tunnelId: string): Promise<void> {
 
 export async function getReverseTunnels(): Promise<ReverseTunnel[]> {
   return invoke("get_reverse_tunnels");
-}
-
-export async function getReverseTunnel(
-  tunnelId: string
-): Promise<ReverseTunnel | null> {
-  return invoke("get_reverse_tunnel", { tunnelId });
-}
-
-export async function getReverseTunnelStats(
-  tunnelId: string
-): Promise<ReverseTunnelStats> {
-  return invoke("get_reverse_tunnel_stats", { tunnelId });
 }
 
 export async function listReverseSshConfigHosts(): Promise<string[]> {
@@ -307,10 +256,6 @@ export async function removeServer(serverId: string): Promise<void> {
 
 export async function getServers(): Promise<ServerConfig[]> {
   return invoke("get_servers");
-}
-
-export async function getServer(serverId: string): Promise<ServerConfig | null> {
-  return invoke("get_server", { serverId });
 }
 
 export async function updateServer(
@@ -406,7 +351,29 @@ export async function dockerPushImage(image: string): Promise<DockerCommandResul
 
 // ============== Claude Code 配置服务 ==============
 
-import type { ClaudeCodeInfo, EnvType, QuickConfigOption, ConfigProfile, ConfigFileInfo } from "@/types/toolbox";
+import type { ClaudeCodeInfo, EnvType, ConfigProfile, ConfigFileInfo } from "@/types/toolbox";
+
+function mapConfigFile(f: any): ConfigFileInfo {
+  return {
+    name: f.name,
+    path: f.path,
+    exists: f.exists,
+    size: f.size,
+    modified: f.modified,
+    description: f.description,
+  };
+}
+
+function mapConfigProfile(p: any): ConfigProfile {
+  return {
+    id: p.id,
+    name: p.name,
+    description: p.description,
+    settings: p.settings,
+    createdAt: p.created_at,
+    updatedAt: p.updated_at,
+  };
+}
 
 function mapClaudeInfo(info: any): ClaudeCodeInfo {
   return {
@@ -416,14 +383,7 @@ function mapClaudeInfo(info: any): ClaudeCodeInfo {
     version: info.version,
     path: info.path,
     configDir: info.config_dir,
-    configFiles: (info.config_files || []).map((f: any) => ({
-      name: f.name,
-      path: f.path,
-      exists: f.exists,
-      size: f.size,
-      modified: f.modified,
-      description: f.description,
-    })),
+    configFiles: (info.config_files || []).map(mapConfigFile),
   };
 }
 
@@ -439,22 +399,7 @@ export async function checkCodexInstallations(): Promise<ClaudeCodeInfo[]> {
 
 export async function checkClaudeByPath(claudePath: string): Promise<ClaudeCodeInfo> {
   const info: any = await invoke("check_claude_by_path", { claudePath });
-  return {
-    envType: info.env_type as EnvType,
-    envName: info.env_name,
-    installed: info.installed,
-    version: info.version,
-    path: info.path,
-    configDir: info.config_dir,
-    configFiles: (info.config_files || []).map((f: any) => ({
-      name: f.name,
-      path: f.path,
-      exists: f.exists,
-      size: f.size,
-      modified: f.modified,
-      description: f.description,
-    })),
-  };
+  return mapClaudeInfo(info);
 }
 
 export async function readClaudeConfigFile(envType: EnvType, envName: string, path: string): Promise<string> {
@@ -469,76 +414,27 @@ export async function openClaudeConfigDir(envType: EnvType, envName: string, con
   return invoke("open_claude_config_dir", { envType, envName, configDir });
 }
 
-export async function getQuickConfigOptions(): Promise<QuickConfigOption[]> {
-  const options: any[] = await invoke("get_quick_config_options");
-  return options.map((opt: any) => ({
-    id: opt.id,
-    name: opt.name,
-    description: opt.description,
-    category: opt.category,
-    configKey: opt.config_key,
-    configValue: opt.config_value,
-  }));
-}
-
 export async function applyQuickConfig(envType: EnvType, envName: string, configPath: string, options: string[]): Promise<void> {
   return invoke("apply_quick_config", { envType, envName, configPath, options });
 }
 
 export async function getConfigProfiles(envType: EnvType, envName: string): Promise<ConfigProfile[]> {
   const profiles: any[] = await invoke("get_config_profiles", { envType, envName });
-  return profiles.map((p: any) => ({
-    id: p.id,
-    name: p.name,
-    description: p.description,
-    settings: p.settings,
-    createdAt: p.created_at,
-    updatedAt: p.updated_at,
-  }));
+  return profiles.map(mapConfigProfile);
 }
 
 export async function saveConfigProfile(envType: EnvType, envName: string, name: string, description: string | undefined, settings: Record<string, unknown>): Promise<ConfigProfile> {
   const profile: any = await invoke("save_config_profile", { envType, envName, name, description, settings });
-  return {
-    id: profile.id,
-    name: profile.name,
-    description: profile.description,
-    settings: profile.settings,
-    createdAt: profile.created_at,
-    updatedAt: profile.updated_at,
-  };
+  return mapConfigProfile(profile);
 }
 
 export async function deleteConfigProfile(envType: EnvType, envName: string, profileId: string): Promise<void> {
   return invoke("delete_config_profile", { envType, envName, profileId });
 }
 
-export async function applyConfigProfile(envType: EnvType, envName: string, configPath: string, profileId: string): Promise<void> {
-  return invoke("apply_config_profile", { envType, envName, configPath, profileId });
-}
-
-export async function createProfileFromCurrent(envType: EnvType, envName: string, configPath: string, profileName: string, description?: string): Promise<ConfigProfile> {
-  const profile: any = await invoke("create_profile_from_current", { envType, envName, configPath, profileName, description });
-  return {
-    id: profile.id,
-    name: profile.name,
-    description: profile.description,
-    settings: profile.settings,
-    createdAt: profile.created_at,
-    updatedAt: profile.updated_at,
-  };
-}
-
 export async function scanClaudeConfigDir(envType: EnvType, envName: string, configDir: string): Promise<ConfigFileInfo[]> {
   const files: any[] = await invoke("scan_claude_config_dir", { envType, envName, configDir });
-  return files.map((f: any) => ({
-    name: f.name,
-    path: f.path,
-    exists: f.exists,
-    size: f.size,
-    modified: f.modified,
-    description: f.description,
-  }));
+  return files.map(mapConfigFile);
 }
 
 export async function getWslConfigDir(distro: string): Promise<{ linuxPath: string; uncPath: string }> {
@@ -553,22 +449,7 @@ export async function getWslConfigDir(distro: string): Promise<{ linuxPath: stri
 export async function getClaudeInstallationsCache(): Promise<ClaudeCodeInfo[] | null> {
   const result: any = await invoke("get_claude_installations_cache");
   if (!result) return null;
-  return result.map((info: any) => ({
-    envType: info.env_type as EnvType,
-    envName: info.env_name,
-    installed: info.installed,
-    version: info.version,
-    path: info.path,
-    configDir: info.config_dir,
-    configFiles: (info.config_files || []).map((f: any) => ({
-      name: f.name,
-      path: f.path,
-      exists: f.exists,
-      size: f.size,
-      modified: f.modified,
-      description: f.description,
-    })),
-  }));
+  return result.map(mapClaudeInfo);
 }
 
 export async function saveClaudeInstallationsCache(installs: ClaudeCodeInfo[]): Promise<void> {
@@ -735,10 +616,6 @@ export async function netcatGetSessions(): Promise<NetcatSession[]> {
   return invoke("netcat_get_sessions");
 }
 
-export async function netcatGetSession(sessionId: string): Promise<NetcatSession> {
-  return invoke("netcat_get_session", { sessionId });
-}
-
 export async function netcatGetMessages(
   sessionId: string,
   limit?: number,
@@ -815,10 +692,6 @@ export async function getClipboardHistory(): Promise<ClipboardEntry[]> {
   return invoke("get_clipboard_history");
 }
 
-export async function addClipboardEntry(content: string): Promise<ClipboardEntry> {
-  return invoke("add_clipboard_entry", { content });
-}
-
 export async function deleteClipboardEntry(id: string): Promise<void> {
   return invoke("delete_clipboard_entry", { id });
 }
@@ -851,7 +724,6 @@ export async function updateClipboardNote(id: string, note: string): Promise<Cli
 
 import type {
   PairDropServiceStatus,
-  PairDropPeerInfo,
   PairDropDiscoveredDevice,
 } from "@/types/toolbox";
 
@@ -865,10 +737,6 @@ export async function pairdropStop(): Promise<void> {
 
 export async function pairdropStatus(): Promise<PairDropServiceStatus> {
   return invoke("pairdrop_status");
-}
-
-export async function pairdropPeers(): Promise<PairDropPeerInfo[]> {
-  return invoke("pairdrop_peers");
 }
 
 export async function pairdropDiscovered(): Promise<PairDropDiscoveredDevice[]> {
@@ -899,25 +767,6 @@ export async function pairdropUploadPath(args: {
   return invoke("pairdrop_upload_path", args);
 }
 
-// ============== 工具函数 ==============
+// ============== 工具函数（统一收口到 @/utils/format） ==============
 
-export function formatBytes(bytes: number): string {
-  if (bytes === 0) return "0 B";
-
-  const k = 1024;
-  const sizes = ["B", "KB", "MB", "GB", "TB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
-}
-
-export function formatSpeed(bytesPerSecond: number): string {
-  return formatBytes(bytesPerSecond) + "/s";
-}
-
-export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
-  if (ms < 3600000) return `${Math.floor(ms / 60000)}m ${Math.floor((ms % 60000) / 1000)}s`;
-  return `${Math.floor(ms / 3600000)}h ${Math.floor((ms % 3600000) / 60000)}m`;
-}
+export { formatBytes, formatSpeed, formatDuration } from "@/utils/format";

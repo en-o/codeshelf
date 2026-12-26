@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw, Loader2, Play, Trash2, Save, ExternalLink, Plus, X, Globe, AlertTriangle, HelpCircle } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { showToast } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import { errMsg } from "@/utils/errMsg";
 import type {
   DiagnosticItem,
@@ -939,7 +940,13 @@ export function NetworkDiagnostics({ onBack }: Props) {
             snapshots.length > 0 ? (
               <button
                 onClick={async () => {
-                  if (!window.confirm("清空全部诊断历史？")) return;
+                  const ok = await confirmDialog({
+                    title: "清空诊断历史",
+                    description: "确定清空全部诊断历史？此操作不可恢复。",
+                    variant: "danger",
+                    confirmLabel: "清空",
+                  });
+                  if (!ok) return;
                   try {
                     await invoke("netdiag_clear_snapshots");
                     loadSnapshots();

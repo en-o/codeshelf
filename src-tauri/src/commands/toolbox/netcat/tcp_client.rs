@@ -122,54 +122,43 @@ pub async fn start_tcp_client(
                 break;
             }
 
-            // 使用较短的超时 (100ms)，以便频繁检查 shutdown 标志
-            let read_result = tokio::time::timeout(
-                std::time::Duration::from_millis(100),
-                reader.read(&mut buffer),
-            )
-            .await;
-
-            match read_result {
-                Ok(Ok(0)) => {
-                    // 连接关闭
-                    update_status(
-                        &app_clone,
-                        &session_state_clone,
-                        SessionStatus::Disconnected,
-                        None,
-                    )
-                    .await;
-                    break;
-                }
-                Ok(Ok(n)) => {
-                    let data = buffer[..n].to_vec();
-                    handle_received_data(&app_clone, &session_state_clone, data, None).await;
-                }
-                Ok(Err(e)) => {
-                    let err_msg = format!("读取错误: {}", e);
-                    update_status(
-                        &app_clone,
-                        &session_state_clone,
-                        SessionStatus::Error,
-                        Some(err_msg),
-                    )
-                    .await;
-                    break;
-                }
-                Err(_) => {
-                    // 超时是正常的，继续循环以检查 shutdown 标志
-                    continue;
-                }
-            }
-
-            // 检查 shutdown channel（保持原有逻辑）
+            // 用 select! 同时监听 shutdown 通道与网络读，彻底消除 100ms 忙轮询，
+            // 也修复此前超时 continue 跳过 shutdown_rx 导致重启泄漏旧 socket 的问题。
             tokio::select! {
                 biased;
                 _ = shutdown_rx.recv() => {
                     log::info!("Netcat Client 读取任务收到 shutdown channel 信号: session={}", session_id_clone);
                     break;
                 }
-                else => {}
+                read_result = reader.read(&mut buffer) => {
+                    match read_result {
+                        Ok(0) => {
+                            update_status(
+                                &app_clone,
+                                &session_state_clone,
+                                SessionStatus::Disconnected,
+                                None,
+                            )
+                            .await;
+                            break;
+                        }
+                        Ok(n) => {
+                            let data = buffer[..n].to_vec();
+                            handle_received_data(&app_clone, &session_state_clone, data, None).await;
+                        }
+                        Err(e) => {
+                            let err_msg = format!("读取错误: {}", e);
+                            update_status(
+                                &app_clone,
+                                &session_state_clone,
+                                SessionStatus::Error,
+                                Some(err_msg),
+                            )
+                            .await;
+                            break;
+                        }
+                    }
+                }
             }
         }
 
@@ -324,9 +313,10 @@ async fn handle_received_data(
 
             let server_addr = format!("{}:{}", state.session.host, state.session.port);
 
-            let message = NetcatMessage {
+            let sid = state.session.id.clone();
+            let message = state.push_message(NetcatMessage {
                 id: message_id.clone(),
-                session_id: state.session.id.clone(),
+                session_id: sid.clone(),
                 direction: MessageDirection::Received,
                 data: data_preview,
                 format: DataFormat::Text,
@@ -334,16 +324,8 @@ async fn handle_received_data(
                 timestamp: now,
                 client_id: client_id.clone(),
                 client_addr: Some(server_addr),
-            };
+            });
 
-            state.messages.push(message.clone());
-
-            // 限制消息历史
-            if state.messages.len() > 1000 {
-                state.messages.remove(0);
-            }
-
-            let sid = state.session.id.clone();
             let msg_count = state.session.message_count;
             log::debug!(
                 "Netcat Client 状态更新完成: session={}, 消息总数={}",

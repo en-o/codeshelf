@@ -3,7 +3,6 @@ import path from "node:path";
 
 import { startRpc, sendEvent } from "./rpc.js";
 import { generateResumeFragment } from "./agent/fragments.js";
-import { generateResumeFromKnowledge } from "./agent/generateResume.js";
 import { runResumeDeepAgent } from "./agent/runAgent.js";
 import {
   deleteProjectKnowledge,
@@ -17,34 +16,21 @@ import {
 import { loadPromptConfig, resetPromptConfig, savePromptConfig } from "./storage/promptStore.js";
 import type { RpcRequest } from "./types.js";
 
-const controllers = new Map<string, AbortController>();
-
 startRpc(async (request: RpcRequest) => {
   switch (request.method) {
     case "run_agent": {
       const controller = new AbortController();
-      controllers.set(request.params.requestId, controller);
-      try {
-        return await runResumeDeepAgent(request.params, controller.signal, (run) => {
-          sendEvent({
-            type: "event",
-            requestId: request.params.requestId,
-            projectId: request.params.project.id,
-            run,
-          });
+      return await runResumeDeepAgent(request.params, controller.signal, (run) => {
+        sendEvent({
+          type: "event",
+          requestId: request.params.requestId,
+          projectId: request.params.project.id,
+          run,
         });
-      } finally {
-        controllers.delete(request.params.requestId);
-      }
+      });
     }
-    case "generate_resume":
-      return await generateResumeFromKnowledge(request.params);
     case "generate_resume_fragment":
       return await generateResumeFragment(request.params);
-    case "cancel_run": {
-      controllers.get(request.params.requestId)?.abort();
-      return null;
-    }
     case "get_runs":
       return await readRuns(request.params.dataDir, request.params.projectId);
     case "read_artifact":

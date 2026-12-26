@@ -269,58 +269,7 @@ async fn run_node_llm(cfg: &Value, outputs: &HashMap<String, String>) -> AppResu
         .unwrap_or("")
         .to_string();
     let rendered = render_template(&prompt, outputs);
-
-    let providers = super::settings::get_ai_providers().await?;
-    let provider = providers
-        .iter()
-        .find(|p| p.id == provider_id)
-        .ok_or_else(|| crate::error::AppError::from(format!("未找到 provider: {}", provider_id)))?;
-    let model = provider
-        .models
-        .iter()
-        .find(|m| m.id == model_id)
-        .ok_or_else(|| crate::error::AppError::from(format!("未找到 model: {}", model_id)))?;
-
-    let url = format!(
-        "{}/chat/completions",
-        provider.base_url.trim_end_matches('/')
-    );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| crate::error::AppError::from(e.to_string()))?;
-    let mut req = client.post(&url).json(&json!({
-        "model": model.model,
-        "messages": [{"role": "user", "content": rendered}],
-        "stream": false
-    }));
-    if let Some(key) = provider.api_key.as_ref() {
-        if !key.trim().is_empty() {
-            req = req.bearer_auth(key);
-        }
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| crate::error::AppError::from(format!("LLM 请求失败: {}", e)))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(crate::error::AppError::from(format!(
-            "LLM {}: {}",
-            status, text
-        )));
-    }
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| crate::error::AppError::from(format!("LLM 响应解析失败: {}", e)))?;
-    let content = body
-        .pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    Ok(content)
+    super::chat::complete_with_provider(&provider_id, &model_id, &rendered).await
 }
 
 /// 截取响应正文用于回显/报错
@@ -612,7 +561,12 @@ pub fn spawn_scheduler(app: AppHandle) -> SchedulerHandle {
                         };
                         let delta = (next - now).to_std().unwrap_or(Duration::from_secs(60));
                         tokio::time::sleep(delta).await;
-                        let _ = execute_workflow(&app_inner, &id).await;
+                        // 独立 spawn 执行体：Reload 只中止等待中的 cron 定时器，绝不拦腰掐断正在跑的工作流
+                        let app_exec = app_inner.clone();
+                        let id_exec = id.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = execute_workflow(&app_exec, &id_exec).await;
+                        });
                     }
                 }));
             }

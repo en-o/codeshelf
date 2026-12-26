@@ -175,27 +175,6 @@
   background: #2563eb;
 }
 
-.re-filter-chk {
-  margin-left: 12px;
-  font-size: 14px;
-  display: flex;
-  gap: 16px;
-  color: #6b7280;
-}
-
-.re-filter-chk label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-}
-
-.re-filter-chk input[type="checkbox"] {
-  accent-color: #3b82f6;
-  width: 16px;
-  height: 16px;
-}
-
 .re-actions {
   margin-left: auto;
   display: flex;
@@ -353,19 +332,6 @@
 .re-cat:hover {
   background: #3b82f6;
   color: white;
-}
-
-.re-cat[draggable="true"] {
-  cursor: grab;
-}
-
-.re-cat.dragging {
-  opacity: 0.4;
-}
-
-.re-cat.drag-over {
-  box-shadow: -2px 0 0 0 #3b82f6;
-  border-left: 2px solid #3b82f6;
 }
 
 /* 批量操作栏 */

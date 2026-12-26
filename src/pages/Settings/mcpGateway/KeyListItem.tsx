@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Copy, ExternalLink, Eye, EyeOff, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import {
   configForKeyHeader,
   expiringSoon,
@@ -43,15 +44,23 @@ export function KeyListItem({ entry, httpUrl, onToggle, onRemove, onRegenerate, 
   const parsed = useMemo(() => parseKey(entry.key), [entry.key]);
   const fmt = keyFormatLabel(parsed);
 
-  function handleRegenerate() {
-    if (confirm(`确认重新生成 "${entry.name}" 的密钥吗？\n\n旧密钥会立即失效，所有使用该密钥的客户端必须更新配置。`)) {
-      onRegenerate();
-    }
+  async function handleRegenerate() {
+    const ok = await confirmDialog({
+      title: `确认重新生成 "${entry.name}" 的密钥吗？`,
+      description: "旧密钥会立即失效，所有使用该密钥的客户端必须更新配置。",
+      variant: "warning",
+      confirmLabel: "重新生成",
+    });
+    if (ok) onRegenerate();
   }
-  function handleRemove() {
-    if (confirm(`确认删除密钥 "${entry.name}" 吗？\n\n删除后，使用该密钥的客户端会失去访问权限，且无法恢复。`)) {
-      onRemove();
-    }
+  async function handleRemove() {
+    const ok = await confirmDialog({
+      title: `确认删除密钥 "${entry.name}" 吗？`,
+      description: "删除后，使用该密钥的客户端会失去访问权限，且无法恢复。",
+      variant: "danger",
+      confirmLabel: "删除",
+    });
+    if (ok) onRemove();
   }
 
   return (

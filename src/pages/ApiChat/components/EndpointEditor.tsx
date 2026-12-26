@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ApiEndpoint, ApiGroup } from "@/types";
+import { showToast } from "@/components/ui";
 import { AuthEditor } from "./AuthEditor";
 
 interface EndpointEditorProps {
@@ -199,14 +200,14 @@ export function EndpointEditor({ initial, initialGroupId, groups, onCancel, onSa
 
   async function submit() {
     if (!ep.name.trim() || !ep.url.trim()) {
-      alert("名称和 url 必填");
+      showToast("warning", "名称和 url 必填");
       return;
     }
     let parsedSchema: Record<string, unknown>;
     if (mode === "form") {
       for (const p of params) {
         if (!p.name.trim()) {
-          alert("参数名不能为空");
+          showToast("warning", "参数名不能为空");
           return;
         }
       }

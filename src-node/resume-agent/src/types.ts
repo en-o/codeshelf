@@ -64,17 +64,6 @@ export interface KnowledgeInput {
   content: string;
 }
 
-export interface GenerateResumeRequest {
-  requestId: string;
-  provider: AiProviderConfig;
-  jobDirection: JobDirection;
-  jdKeywords: string[];
-  tone: Tone;
-  dataDir: string;
-  knowledgeDocs: KnowledgeInput[];
-  promptConfig?: ResumeAgentPromptConfig | null;
-}
-
 export interface ResumeWorkExperienceInput {
   id: string;
   company?: string;
@@ -234,9 +223,7 @@ export interface ArtifactContent {
 
 export type RpcRequest =
   | { id: string; method: "run_agent"; params: RunAgentRequest }
-  | { id: string; method: "generate_resume"; params: GenerateResumeRequest }
   | { id: string; method: "generate_resume_fragment"; params: GenerateResumeFragmentRequest }
-  | { id: string; method: "cancel_run"; params: { requestId: string } }
   | { id: string; method: "get_runs"; params: { dataDir: string; projectId: string } }
   | { id: string; method: "read_artifact"; params: { dataDir: string; projectId: string; artifactId: string } }
   | { id: string; method: "get_prompt_config"; params: { dataDir: string } }

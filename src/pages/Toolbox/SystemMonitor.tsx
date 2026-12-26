@@ -6,7 +6,9 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react";
-import { ToolPanelHeader } from "./index";
+import { ToolPanelHeader } from "./ToolPanelHeader";
+import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import {
   scanPorts,
   stopScan,
@@ -182,7 +184,7 @@ export function SystemMonitor({ onBack }: SystemMonitorProps) {
       }
     } catch (error) {
       console.error("终止进程失败:", error);
-      alert(`终止进程失败: ${error}`);
+      showToast("error", "终止进程失败", errMsg(error));
     }
   }
 

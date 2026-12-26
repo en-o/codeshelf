@@ -68,19 +68,6 @@ pub struct KnowledgeInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-pub struct GenerateResumeFromKnowledgeRequest {
-    pub request_id: String,
-    pub provider: AiProviderConfig,
-    pub job_direction: NodeJobDirection,
-    pub jd_keywords: Vec<String>,
-    pub tone: NodeTone,
-    pub knowledge_docs: Vec<KnowledgeInput>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_config: Option<Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
 pub struct GenerateResumeFragmentRequest {
     pub request_id: String,
     pub provider: AiProviderConfig,
@@ -134,31 +121,6 @@ pub async fn run_resume_deep_agent(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn generate_resume_from_knowledge(
-    app: AppHandle,
-    request: GenerateResumeFromKnowledgeRequest,
-) -> AppResult<Value> {
-    let params = json!({
-        "requestId": request.request_id,
-        "provider": request.provider,
-        "jobDirection": request.job_direction,
-        "jdKeywords": request.jd_keywords,
-        "tone": request.tone,
-        "dataDir": data_dir_string()?,
-        "knowledgeDocs": request.knowledge_docs,
-        "promptConfig": request.prompt_config,
-    });
-    call_node_rpc_with_events(
-        Some(app),
-        "generate_resume",
-        params,
-        Some(request.request_id.clone()),
-    )
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
 pub async fn generate_resume_fragment(
     app: AppHandle,
     request: GenerateResumeFragmentRequest,
@@ -187,7 +149,7 @@ pub async fn generate_resume_fragment(
 pub async fn cancel_resume_deep_agent(request_id: String) -> AppResult<()> {
     let pid = RUN_PIDS.lock().ok().and_then(|mut m| m.remove(&request_id));
     if let Some(pid) = pid {
-        crate::process_guard::kill_tree(pid);
+        crate::process_guard::kill_tree_async(pid).await;
     }
     Ok(())
 }
@@ -204,42 +166,122 @@ pub fn kill_all_runs_on_exit() {
     }
 }
 
+/// 与 `src-node/resume-agent/src/storage/paths.ts` 保持 1:1 一致的路径规则，
+/// 让纯本地文件/JSON 读写直接在 Rust 毫秒级完成，避免每次都冷启动 4MB 的 Node.js + LangChain 进程。
+fn sanitize_project_id(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn resume_agent_root() -> AppResult<PathBuf> {
+    Ok(get_storage_config()?.data_dir.join("resume_agent"))
+}
+
+fn resume_project_dir(project_id: &str) -> AppResult<PathBuf> {
+    Ok(resume_agent_root()?
+        .join("projects")
+        .join(sanitize_project_id(project_id)))
+}
+
 #[tauri::command]
 #[specta::specta]
-pub async fn get_resume_agent_runs(app: AppHandle, project_id: String) -> AppResult<Value> {
-    call_node_rpc(
-        app,
-        "get_runs",
-        json!({
-            "dataDir": data_dir_string()?,
-            "projectId": project_id,
-        }),
-    )
+pub async fn get_resume_agent_runs(_app: AppHandle, project_id: String) -> AppResult<Value> {
+    let run_file = resume_project_dir(&project_id)?
+        .join("runs")
+        .join("current")
+        .join("run.json");
+    tokio::task::spawn_blocking(move || {
+        if !run_file.exists() {
+            return Ok(json!({}));
+        }
+        let content = std::fs::read_to_string(&run_file)
+            .map_err(|e| AppError::from(format!("读取运行记录失败: {}", e)))?;
+        if content.trim().is_empty() {
+            return Ok(json!({}));
+        }
+        let parsed: Value = crate::storage::parse_json_or_backup(&run_file, &content);
+        if parsed.is_null() {
+            Ok(json!({}))
+        } else {
+            Ok(json!({ "current": parsed }))
+        }
+    })
     .await
+    .map_err(|e| AppError::from(format!("读取运行记录线程失败: {}", e)))?
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn read_resume_agent_artifact(
-    app: AppHandle,
+    _app: AppHandle,
     project_id: String,
     artifact_id: String,
 ) -> AppResult<Value> {
-    call_node_rpc(
-        app,
-        "read_artifact",
-        json!({
-            "dataDir": data_dir_string()?,
-            "projectId": project_id,
+    let artifacts_dir = resume_project_dir(&project_id)?
+        .join("runs")
+        .join("current")
+        .join("artifacts");
+    let file = crate::path_guard::safe_data_path(&artifacts_dir, &artifact_id, "")?;
+    tokio::task::spawn_blocking(move || {
+        let content = std::fs::read_to_string(&file)
+            .map_err(|e| AppError::from(format!("读取产物失败: {}", e)))?;
+        Ok(json!({
             "artifactId": artifact_id,
-        }),
-    )
+            "content": content,
+        }))
+    })
     .await
+    .map_err(|e| AppError::from(format!("读取产物线程失败: {}", e)))?
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn get_resume_agent_prompt_config(app: AppHandle) -> AppResult<Value> {
+    // 快路径：prompts.json 已存在且版本匹配时直接由 Rust 毫秒级读取，零 Node 启动；
+    // 缺失或旧版本时回退 Node 生成默认提示词（保持 promptStore.ts 为唯一默认值真相源）。
+    let prompts_path = resume_agent_root()?.join("prompts.json");
+    if let Ok(Some(cached)) = tokio::task::spawn_blocking(move || -> Option<Value> {
+        if !prompts_path.exists() {
+            return None;
+        }
+        let content = std::fs::read_to_string(&prompts_path).ok()?;
+        if content.trim().is_empty() {
+            return None;
+        }
+        let parsed: Value = crate::storage::parse_json_or_backup(&prompts_path, &content);
+        let version = parsed.get("version").and_then(|v| v.as_str()).unwrap_or("");
+        let bg = parsed
+            .get("backgroundPrompt")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .unwrap_or("");
+        let res = parsed
+            .get("resumePrompt")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .unwrap_or("");
+        if version == "resume-deep-agent-v10" && !bg.is_empty() && !res.is_empty() {
+            Some(json!({
+                "version": version,
+                "backgroundPrompt": bg,
+                "resumePrompt": res,
+            }))
+        } else {
+            None
+        }
+    })
+    .await
+    {
+        return Ok(cached);
+    }
+
     call_node_rpc(
         app,
         "get_prompt_config",
@@ -251,6 +293,40 @@ pub async fn get_resume_agent_prompt_config(app: AppHandle) -> AppResult<Value> 
 #[tauri::command]
 #[specta::specta]
 pub async fn save_resume_agent_prompt_config(app: AppHandle, config: Value) -> AppResult<Value> {
+    // 版本和必填项均有效时直接原子落盘，否则交给 Node 补齐默认值
+    let version = config.get("version").and_then(|v| v.as_str()).unwrap_or("");
+    let bg = config
+        .get("backgroundPrompt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .unwrap_or("");
+    let res = config
+        .get("resumePrompt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .unwrap_or("");
+    if version == "resume-deep-agent-v10" && !bg.is_empty() && !res.is_empty() {
+        let next = json!({
+            "version": version,
+            "backgroundPrompt": bg,
+            "resumePrompt": res,
+        });
+        let prompts_path = resume_agent_root()?.join("prompts.json");
+        let serialized = serde_json::to_string_pretty(&next)
+            .map_err(|e| AppError::from(format!("序列化提示词失败: {}", e)))?;
+        tokio::task::spawn_blocking(move || {
+            if let Some(parent) = prompts_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| AppError::from(format!("创建目录失败: {}", e)))?;
+            }
+            crate::storage::write_atomic(&prompts_path, serialized)
+                .map_err(|e| AppError::from(format!("写入提示词失败: {}", e)))
+        })
+        .await
+        .map_err(|e| AppError::from(format!("保存提示词线程失败: {}", e)))??;
+        return Ok(next);
+    }
+
     call_node_rpc(
         app,
         "save_prompt_config",
@@ -275,78 +351,88 @@ pub async fn reset_resume_agent_prompt_config(app: AppHandle) -> AppResult<Value
 
 #[tauri::command]
 #[specta::specta]
-pub async fn load_resume_agent_background(app: AppHandle, project_id: String) -> AppResult<Option<String>> {
-    let value = call_node_rpc(
-        app,
-        "load_background",
-        json!({
-            "dataDir": data_dir_string()?,
-            "projectId": project_id,
-        }),
-    )
-    .await?;
-    Ok(value.as_str().map(|s| s.to_string()))
+pub async fn load_resume_agent_background(
+    _app: AppHandle,
+    project_id: String,
+) -> AppResult<Option<String>> {
+    let file = resume_project_dir(&project_id)?.join("background.md");
+    tokio::task::spawn_blocking(move || match std::fs::read_to_string(&file) {
+        Ok(content) => Ok(Some(content)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(AppError::from(format!("读取背景知识失败: {}", e))),
+    })
+    .await
+    .map_err(|e| AppError::from(format!("读取背景知识线程失败: {}", e)))?
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn save_resume_agent_background(
-    app: AppHandle,
+    _app: AppHandle,
     project_id: String,
     content: String,
 ) -> AppResult<()> {
-    let _ = call_node_rpc(
-        app,
-        "save_background",
-        json!({
-            "dataDir": data_dir_string()?,
-            "projectId": project_id,
-            "content": content,
-        }),
-    )
-    .await?;
-    Ok(())
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn list_resume_agent_background(app: AppHandle) -> AppResult<Value> {
-    call_node_rpc(
-        app,
-        "list_background",
-        json!({ "dataDir": data_dir_string()? }),
-    )
+    let file = resume_project_dir(&project_id)?.join("background.md");
+    tokio::task::spawn_blocking(move || {
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| AppError::from(format!("创建背景知识目录失败: {}", e)))?;
+        }
+        crate::storage::write_atomic(&file, content)
+            .map_err(|e| AppError::from(format!("保存背景知识失败: {}", e)))
+    })
     .await
+    .map_err(|e| AppError::from(format!("保存背景知识线程失败: {}", e)))?
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_resume_agent_background(app: AppHandle, project_id: String) -> AppResult<()> {
-    let _ = call_node_rpc(
-        app,
-        "delete_background",
-        json!({
-            "dataDir": data_dir_string()?,
-            "projectId": project_id,
-        }),
-    )
-    .await?;
-    Ok(())
+pub async fn list_resume_agent_background(_app: AppHandle) -> AppResult<Value> {
+    let projects_root = resume_agent_root()?.join("projects");
+    tokio::task::spawn_blocking(move || {
+        let mut ids: Vec<String> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&projects_root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() && path.join("background.md").is_file() {
+                    ids.push(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+        Ok(Value::Array(ids.into_iter().map(Value::String).collect()))
+    })
+    .await
+    .map_err(|e| AppError::from(format!("列举背景知识线程失败: {}", e)))?
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_resume_agent_runs(app: AppHandle, project_id: String) -> AppResult<()> {
-    let _ = call_node_rpc(
-        app,
-        "delete_runs",
-        json!({
-            "dataDir": data_dir_string()?,
-            "projectId": project_id,
-        }),
-    )
-    .await?;
-    Ok(())
+pub async fn delete_resume_agent_background(_app: AppHandle, project_id: String) -> AppResult<()> {
+    let dir = resume_project_dir(&project_id)?;
+    tokio::task::spawn_blocking(move || {
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)
+                .map_err(|e| AppError::from(format!("删除背景知识失败: {}", e)))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| AppError::from(format!("删除背景知识线程失败: {}", e)))?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_resume_agent_runs(_app: AppHandle, project_id: String) -> AppResult<()> {
+    let dir = resume_project_dir(&project_id)?.join("runs");
+    tokio::task::spawn_blocking(move || {
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)
+                .map_err(|e| AppError::from(format!("删除运行记录失败: {}", e)))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| AppError::from(format!("删除运行记录线程失败: {}", e)))?
 }
 
 fn data_dir_string() -> AppResult<String> {
@@ -380,13 +466,17 @@ async fn call_node_rpc_with_events(
         .spawn()
         .map_err(|e| AppError::from(format!("启动 Node resume agent 失败: {}", e)))?;
 
-    if let (Some(request_id), Some(pid)) = (request_id_for_pid.clone(), child.id()) {
+    let rpc_id = format!("rpc-{}", chrono::Utc::now().timestamp_micros());
+    // 所有 sidecar 进程均登记到 RUN_PIDS（无 request_id 的轻查询用 rpc_id 作为键），
+    // 确保应用退出或超时时都能整组回收进程树而不留孤儿进程。
+    let pid_key = request_id_for_pid.clone().unwrap_or_else(|| rpc_id.clone());
+    let child_pid = child.id();
+    if let Some(pid) = child_pid {
         if let Ok(mut pids) = RUN_PIDS.lock() {
-            pids.insert(request_id, pid);
+            pids.insert(pid_key.clone(), pid);
         }
     }
 
-    let rpc_id = format!("rpc-{}", chrono::Utc::now().timestamp_micros());
     let app_for_io = app.clone();
     let rpc_id_for_io = rpc_id.clone();
     let io = async move {
@@ -407,6 +497,8 @@ async fn call_node_rpc_with_events(
             .map_err(|e| AppError::from(format!("写入 Node resume agent 请求失败: {}", e)))?;
         drop(stdin);
 
+        // stderr 封顶 64KB，防止异常刷屏日志导致内存无限增长
+        const MAX_STDERR_BYTES: usize = 64 * 1024;
         let stderr_task = tokio::spawn(async move {
             let Some(stderr) = stderr else {
                 return String::new();
@@ -414,8 +506,17 @@ async fn call_node_rpc_with_events(
             let mut lines = BufReader::new(stderr).lines();
             let mut out = String::new();
             while let Ok(Some(line)) = lines.next_line().await {
-                out.push_str(&line);
-                out.push('\n');
+                if out.len() < MAX_STDERR_BYTES {
+                    let remain = MAX_STDERR_BYTES - out.len();
+                    if line.len() <= remain {
+                        out.push_str(&line);
+                        out.push('\n');
+                    } else {
+                        let safe: String = line.chars().take(remain / 2).collect();
+                        out.push_str(&safe);
+                        out.push_str("\n…[stderr 超过 64KB 已截断]\n");
+                    }
+                }
             }
             out
         });
@@ -443,10 +544,23 @@ async fn call_node_rpc_with_events(
             }
         }
 
-        let status = child
-            .wait()
+        let status = match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
             .await
-            .map_err(|e| AppError::from(format!("等待 Node resume agent 退出失败: {}", e)))?;
+        {
+            Ok(res) => res.map_err(|e| {
+                AppError::from(format!("等待 Node resume agent 退出失败: {}", e))
+            })?,
+            Err(_) => {
+                // 收到 RPC 响应后 5 秒仍未退出（例如 HTTP keep-alive 句柄残留），主动回收进程树
+                if let Some(pid) = child.id() {
+                    crate::process_guard::kill_tree_async(pid).await;
+                }
+                child.wait().await.map_err(|e| {
+                    AppError::from(format!("等待 Node resume agent 退出失败: {}", e))
+                })?
+            }
+        };
+        stderr_task.abort();
         let stderr_text = stderr_task.await.unwrap_or_default();
         Ok::<_, AppError>((status, response, stderr_text))
     };
@@ -458,14 +572,17 @@ async fn call_node_rpc_with_events(
     } else {
         match tokio::time::timeout(std::time::Duration::from_secs(120), io).await {
             Ok(r) => r,
-            Err(_) => Err(AppError::from("Node resume agent 超时（120 秒），已终止")),
+            Err(_) => {
+                if let Some(pid) = child_pid {
+                    crate::process_guard::kill_tree_async(pid).await;
+                }
+                Err(AppError::from("Node resume agent 超时（120 秒），已终止"))
+            }
         }
     };
 
-    if let Some(request_id) = request_id_for_pid {
-        if let Ok(mut pids) = RUN_PIDS.lock() {
-            pids.remove(&request_id);
-        }
+    if let Ok(mut pids) = RUN_PIDS.lock() {
+        pids.remove(&pid_key);
     }
 
     let (status, response, stderr_text) = result?;

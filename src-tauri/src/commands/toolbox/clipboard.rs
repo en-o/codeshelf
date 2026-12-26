@@ -12,8 +12,7 @@
 // 并发：sqlite 自己处理 (WAL + busy_timeout)，不再需要 FILE_LOCK
 
 use crate::error::AppResult;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 
 use once_cell::sync::Lazy;
@@ -23,8 +22,11 @@ use crate::storage::config::get_storage_config;
 use crate::storage::db::pool;
 use crate::storage::schema::{ClipboardEntry, ClipboardSettings};
 
+/// 单条剪贴板捕获内容上限（2MB UTF-8 字节），防止意外复制数十 MB 日志/数据撑爆 SQLite 与 WebView 内存。
+const MAX_CLIPBOARD_BYTES: usize = 2 * 1024 * 1024;
+
 // 上次剪贴板内容哈希，用于检测变化（监控线程跨循环复用）
-static LAST_CLIP_HASH: Lazy<Mutex<u64>> = Lazy::new(|| Mutex::new(0));
+static LAST_CLIP_HASH: Lazy<Mutex<i64>> = Lazy::new(|| Mutex::new(0));
 
 // ============== 工具函数 ==============
 
@@ -33,10 +35,25 @@ fn generate_preview(content: &str) -> String {
     preview.replace('\n', " ").replace('\r', "")
 }
 
-fn compute_hash(content: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    content.hash(&mut hasher);
-    hasher.finish()
+/// 确定性跨版本内容哈希（SHA-256 前 8 字节转 i64），用于 SQLite `content_hash` 索引与内存去重。
+pub(crate) fn compute_content_hash_i64(content: &str) -> i64 {
+    let digest = Sha256::digest(content.as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    i64::from_le_bytes(bytes)
+}
+
+fn cap_clipboard_content(content: String) -> String {
+    if content.len() <= MAX_CLIPBOARD_BYTES {
+        return content;
+    }
+    let mut end = MAX_CLIPBOARD_BYTES;
+    while end > 0 && !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut truncated = content[..end].to_string();
+    truncated.push_str("\n…[内容超过 2MB 已截断]");
+    truncated
 }
 
 fn generate_id() -> String {
@@ -53,31 +70,13 @@ fn generate_id() -> String {
 fn read_settings_file() -> AppResult<ClipboardSettings> {
     let config = get_storage_config()?;
     let path = config.clipboard_settings_file();
-
-    if !path.exists() {
-        return Ok(ClipboardSettings::default());
-    }
-
-    let content = std::fs::read_to_string(&path)
-        .map_err(|e| crate::error::AppError::from(format!("读取剪贴板设置文件失败: {}", e)))?;
-
-    if content.trim().is_empty() {
-        return Ok(ClipboardSettings::default());
-    }
-
-    serde_json::from_str(&content)
-        .map_err(|e| crate::error::AppError::from(format!("解析剪贴板设置文件失败: {}", e)))
+    crate::storage::load_json_or_default(&path, "剪贴板设置文件")
 }
 
 fn write_settings_file(settings: &ClipboardSettings) -> AppResult<()> {
     let config = get_storage_config()?;
     let path = config.clipboard_settings_file();
-
-    let content = serde_json::to_string_pretty(settings)
-        .map_err(|e| crate::error::AppError::from(format!("序列化剪贴板设置失败: {}", e)))?;
-
-    crate::storage::write_atomic(&path, content)
-        .map_err(|e| crate::error::AppError::from(format!("写入剪贴板设置文件失败: {}", e)))
+    crate::storage::save_json_atomic(&path, settings, "剪贴板设置文件")
 }
 
 // ============== sqlite 操作 ==============
@@ -120,14 +119,26 @@ async fn fetch_by_id(id: &str) -> AppResult<Option<ClipboardEntry>> {
     Ok(row.map(entry_from_row))
 }
 
-async fn fetch_by_content(content: &str) -> AppResult<Option<ClipboardEntry>> {
-    let row: Option<EntryRow> =
-        sqlx::query_as(&format!("{} WHERE content = ? LIMIT 1", ENTRY_SELECT))
-            .bind(content)
+async fn fetch_by_content(content_hash: i64, content: &str) -> AppResult<Option<ClipboardEntry>> {
+    let row: Option<EntryRow> = sqlx::query_as(&format!(
+        "{} WHERE content_hash = ? AND content = ? LIMIT 1",
+        ENTRY_SELECT
+    ))
+    .bind(content_hash)
+    .bind(content)
+    .fetch_optional(pool())
+    .await
+    .map_err(|e| crate::error::AppError::from(format!("按 content 查询失败: {}", e)))?;
+    Ok(row.map(entry_from_row))
+}
+
+async fn fetch_latest_content() -> AppResult<Option<String>> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT content FROM clipboard_entries ORDER BY timestamp DESC LIMIT 1")
             .fetch_optional(pool())
             .await
-            .map_err(|e| crate::error::AppError::from(format!("按 content 查询失败: {}", e)))?;
-    Ok(row.map(entry_from_row))
+            .map_err(|e| crate::error::AppError::from(format!("查询最新剪贴板条目失败: {}", e)))?;
+    Ok(row.map(|(c,)| c))
 }
 
 /// 淘汰非置顶条目，保留最近 max_items 条；置顶条目不受影响。
@@ -149,12 +160,14 @@ async fn trim_unpinned(max_items: i64) -> AppResult<()> {
     Ok(())
 }
 
-/// 内部：上报一条新内容（去重 + 写库 + 裁剪）。返回最终生效的条目。
+/// 内部：上报一条新内容（截断保护 + 哈希索引去重 + 写库 + 裁剪）。返回最终生效的条目。
 async fn upsert_entry(content: String) -> AppResult<ClipboardEntry> {
+    let content = cap_clipboard_content(content);
+    let content_hash = compute_content_hash_i64(&content);
     let now = chrono::Utc::now().timestamp_millis();
     let preview = generate_preview(&content);
 
-    if let Some(existing) = fetch_by_content(&content).await? {
+    if let Some(existing) = fetch_by_content(content_hash, &content).await? {
         // 已存在：更新时间戳和预览，pinned/note 不变
         sqlx::query("UPDATE clipboard_entries SET timestamp = ?, content_preview = ? WHERE id = ?")
             .bind(now)
@@ -183,14 +196,15 @@ async fn upsert_entry(content: String) -> AppResult<ClipboardEntry> {
     };
 
     sqlx::query(
-        "INSERT INTO clipboard_entries (id, content, content_preview, timestamp, pinned, char_count, note)
-         VALUES (?, ?, ?, ?, 0, ?, NULL)",
+        "INSERT INTO clipboard_entries (id, content, content_preview, timestamp, pinned, char_count, note, content_hash)
+         VALUES (?, ?, ?, ?, 0, ?, NULL, ?)",
     )
     .bind(&entry.id)
     .bind(&entry.content)
     .bind(&entry.content_preview)
     .bind(entry.timestamp)
     .bind(entry.char_count as i64)
+    .bind(content_hash)
     .execute(pool())
     .await
     .map_err(|e| crate::error::AppError::from(format!("插入剪贴板条目失败: {}", e)))?;
@@ -313,16 +327,20 @@ pub async fn save_clipboard_settings(settings: ClipboardSettings) -> AppResult<(
 #[specta::specta]
 pub async fn write_to_clipboard(content: String) -> AppResult<()> {
     // 更新哈希以阻止监控线程把这次设置作为新条目记录
-    let hash = compute_hash(&content);
+    let hash = compute_content_hash_i64(&content);
     if let Ok(mut last_hash) = LAST_CLIP_HASH.lock() {
         *last_hash = hash;
     }
 
-    let mut clipboard = arboard::Clipboard::new()
-        .map_err(|e| crate::error::AppError::from(format!("无法访问系统剪贴板: {}", e)))?;
-    clipboard
-        .set_text(&content)
-        .map_err(|e| crate::error::AppError::from(format!("写入系统剪贴板失败: {}", e)))
+    tokio::task::spawn_blocking(move || {
+        let mut clipboard = arboard::Clipboard::new()
+            .map_err(|e| crate::error::AppError::from(format!("无法访问系统剪贴板: {}", e)))?;
+        clipboard
+            .set_text(&content)
+            .map_err(|e| crate::error::AppError::from(format!("写入系统剪贴板失败: {}", e)))
+    })
+    .await
+    .map_err(|e| crate::error::AppError::from(format!("剪贴板线程失败: {}", e)))?
 }
 
 /// 读系统剪贴板文本。给应用内右键菜单的「粘贴」用：
@@ -330,10 +348,14 @@ pub async fn write_to_clipboard(content: String) -> AppResult<()> {
 #[tauri::command]
 #[specta::specta]
 pub async fn read_from_clipboard() -> AppResult<String> {
-    let mut clipboard = arboard::Clipboard::new()
-        .map_err(|e| crate::error::AppError::from(format!("无法访问系统剪贴板: {}", e)))?;
-    // 剪贴板为空不算错误，返回空串让调用方直接当无事发生
-    Ok(clipboard.get_text().unwrap_or_default())
+    tokio::task::spawn_blocking(|| {
+        let mut clipboard = arboard::Clipboard::new()
+            .map_err(|e| crate::error::AppError::from(format!("无法访问系统剪贴板: {}", e)))?;
+        // 剪贴板为空不算错误，返回空串让调用方直接当无事发生
+        Ok(clipboard.get_text().unwrap_or_default())
+    })
+    .await
+    .map_err(|e| crate::error::AppError::from(format!("剪贴板线程失败: {}", e)))?
 }
 
 // ============== 后台监控 ==============
@@ -341,33 +363,31 @@ pub async fn read_from_clipboard() -> AppResult<String> {
 /// 在 tokio runtime 上启动剪贴板轮询。
 pub fn start_clipboard_monitor(app_handle: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        // 启动时初始化 hash：取最新历史 + 当前系统剪贴板
-        if let Ok(entries) = fetch_all_sorted().await {
-            if let Some(latest) = entries.iter().max_by_key(|e| e.timestamp) {
-                let hash = compute_hash(&latest.content);
-                if let Ok(mut last_hash) = LAST_CLIP_HASH.lock() {
-                    *last_hash = hash;
-                }
+        // 启动时仅取最新 1 条历史算 hash，避免把整张表的大文本一次性加载进内存
+        if let Ok(Some(latest_content)) = fetch_latest_content().await {
+            let hash = compute_content_hash_i64(&latest_content);
+            if let Ok(mut last_hash) = LAST_CLIP_HASH.lock() {
+                *last_hash = hash;
             }
         }
-        if let Ok(mut cb) = arboard::Clipboard::new() {
-            if let Ok(text) = cb.get_text() {
-                let hash = compute_hash(&text);
-                if let Ok(mut last_hash) = LAST_CLIP_HASH.lock() {
-                    *last_hash = hash;
-                }
+        if let Ok(Some(text)) = tokio::task::spawn_blocking(|| {
+            arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_text().ok())
+        })
+        .await
+        {
+            let hash = compute_content_hash_i64(&text);
+            if let Ok(mut last_hash) = LAST_CLIP_HASH.lock() {
+                *last_hash = hash;
             }
         }
 
         // 设置文件极少变动，缓存起来最多每 2s 从磁盘刷新一次，
         // 避免每轮（默认 800ms）都做一次 stat + 读文件 + JSON 解析的无谓磁盘 I/O。
-        // 切换开关 / 调整间隔最迟 2s 生效，可接受。
         let mut settings = read_settings_file().unwrap_or_default();
         let mut last_settings_read = std::time::Instant::now();
 
         loop {
             if last_settings_read.elapsed() >= std::time::Duration::from_secs(2) {
-                // 读失败时保留上次的有效设置，不回退到默认
                 if let Ok(s) = read_settings_file() {
                     settings = s;
                 }
@@ -382,15 +402,19 @@ pub fn start_clipboard_monitor(app_handle: AppHandle) {
                 continue;
             }
 
-            // 读取系统剪贴板（同步 API，调用很快）
-            let clip_text = match arboard::Clipboard::new() {
-                Ok(mut cb) => cb.get_text().ok(),
-                Err(_) => None,
-            };
+            // 读取系统剪贴板放到 blocking 池，避免每 800ms 阻塞 Tokio 异步工作线程
+            let clip_text = tokio::task::spawn_blocking(|| {
+                arboard::Clipboard::new()
+                    .ok()
+                    .and_then(|mut cb| cb.get_text().ok())
+            })
+            .await
+            .ok()
+            .flatten();
 
             if let Some(text) = clip_text {
                 if !text.trim().is_empty() {
-                    let hash = compute_hash(&text);
+                    let hash = compute_content_hash_i64(&text);
                     let is_new = {
                         match LAST_CLIP_HASH.lock() {
                             Ok(mut last) => {
@@ -406,10 +430,9 @@ pub fn start_clipboard_monitor(app_handle: AppHandle) {
                         }
                     };
 
-                    if is_new
-                        && upsert_entry(text).await.is_ok() {
-                            let _ = app_handle.emit("clipboard-changed", ());
-                        }
+                    if is_new && upsert_entry(text).await.is_ok() {
+                        let _ = app_handle.emit("clipboard-changed", ());
+                    }
                 }
             }
 

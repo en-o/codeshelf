@@ -870,7 +870,3 @@ pub(super) fn scan_config_files(config_dir: &PathBuf) -> Vec<ConfigFileInfo> {
 
     files
 }
-
-// 为防止未使用导入告警（部分项仅 cfg windows 才用到）
-#[allow(dead_code)]
-fn _unused_silencer() {}

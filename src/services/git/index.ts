@@ -33,13 +33,6 @@ export async function getCommitHistory(
   return invoke("get_commit_history", { path, limit, refName });
 }
 
-export async function getCommitDetail(
-  path: string,
-  commitHash: string
-): Promise<CommitInfo> {
-  return invoke("get_commit_detail", { path, commitHash });
-}
-
 export async function getCommitFiles(
   path: string,
   commitHash: string
@@ -157,21 +150,6 @@ export async function gitDiscardFiles(
   return invoke("git_discard_files", { path, files, includeUntracked });
 }
 
-export async function gitStashPush(
-  path: string,
-  message?: string
-): Promise<string> {
-  return invoke("git_stash_push", { path, message });
-}
-
-export async function gitStashPop(path: string): Promise<string> {
-  return invoke("git_stash_pop", { path });
-}
-
-export async function gitStashApply(path: string): Promise<string> {
-  return invoke("git_stash_apply", { path });
-}
-
 export async function gitRevertCommit(path: string, commitHash: string): Promise<string> {
   return invoke("git_revert_commit", { path, commitHash });
 }
@@ -203,22 +181,10 @@ export async function gitCommit(
   return invoke("git_commit", { path, message });
 }
 
-export async function gitAddAndCommit(
-  path: string,
-  files: string[],
-  message: string
-): Promise<string> {
-  return invoke("git_add_and_commit", { path, files, message });
-}
-
 export async function isGitRepo(path: string): Promise<boolean> {
   return invoke("is_git_repo", { path });
 }
 
 export async function gitInit(path: string): Promise<string> {
   return invoke("git_init", { path });
-}
-
-export async function cancelGitClone(): Promise<void> {
-  return invoke("cancel_git_clone");
 }

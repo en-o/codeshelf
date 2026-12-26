@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { createPortal } from "react-dom";
 import {
   Bell,
@@ -54,7 +55,13 @@ function formatTime(dateStr: string): string {
 export function NotificationPanel() {
   const [open, setOpen] = useState(false);
   const { notifications, removeNotification, clearAllNotifications } =
-    useNotificationsStore();
+    useNotificationsStore(
+      useShallow((s) => ({
+        notifications: s.notifications,
+        removeNotification: s.removeNotification,
+        clearAllNotifications: s.clearAllNotifications,
+      }))
+    );
 
   // ESC 键关闭
   useEffect(() => {

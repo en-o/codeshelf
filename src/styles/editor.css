@@ -209,10 +209,6 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-.re-icon-btn-claude {
-  padding: 0 !important;
-}
-
 /* 暗色 - 路径复制 */
 .dark .re-card-path-copy:hover {
   background: #475569;

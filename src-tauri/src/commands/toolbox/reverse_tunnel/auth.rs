@@ -105,6 +105,7 @@ pub(super) async fn connect_and_authenticate(
         controller,
         ssh_host: effective_host.clone(),
         ssh_port: effective_port,
+        conn_semaphore: Arc::new(tokio::sync::Semaphore::new(64)),
     };
 
     let mut session =

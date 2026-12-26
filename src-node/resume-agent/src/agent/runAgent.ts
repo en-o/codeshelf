@@ -377,7 +377,14 @@ class ModelTraceCallback extends BaseCallbackHandler {
   }
 
   async waitFor(index: number, timeoutMs: number): Promise<ModelTraceRecord | undefined> {
-    const existing = this.records.find((item) => item.index === index && item.status !== "running");
+    const takeFinished = (): ModelTraceRecord | undefined => {
+      const pos = this.records.findIndex((item) => item.index === index && item.status !== "running");
+      if (pos < 0) return undefined;
+      // 消费完立刻从数组移除，避免 160 步运行把每轮全量 messages+tools 留在 V8 堆里造成 O(N²) 增长
+      return this.records.splice(pos, 1)[0];
+    };
+
+    const existing = takeFinished();
     if (existing) return existing;
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -394,10 +401,11 @@ class ModelTraceCallback extends BaseCallbackHandler {
         };
         this.waiters.add(wrapped);
       });
-      const next = this.records.find((item) => item.index === index && item.status !== "running");
+      const next = takeFinished();
       if (next) return next;
     }
-    return this.records.find((item) => item.index === index);
+    const fallbackPos = this.records.findIndex((item) => item.index === index);
+    return fallbackPos >= 0 ? this.records.splice(fallbackPos, 1)[0] : undefined;
   }
 
   private notify(): void {

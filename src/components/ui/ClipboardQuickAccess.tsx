@@ -66,6 +66,8 @@ export function ClipboardQuickAccess() {
     if (!show) {
       setSearch("");
       setActiveIndex(-1);
+      // 面板常驻根节点，关闭时主动清空内存中的剪贴板大文本列表
+      setEntries([]);
       return;
     }
     setLoading(true);
@@ -74,7 +76,8 @@ export function ClipboardQuickAccess() {
       .catch(console.error)
       .finally(() => setLoading(false));
 
-    setTimeout(() => inputRef.current?.focus(), 50);
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 50);
+    return () => window.clearTimeout(focusTimer);
   }, [show]);
 
   // 监听剪贴板变化事件

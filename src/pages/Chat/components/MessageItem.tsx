@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/project/MarkdownRenderer";
 import type { ChatMessage } from "@/types";
@@ -6,24 +6,19 @@ import { MessageActions } from "./MessageActions";
 import { ToolCallBubble, type EndpointMeta } from "./ToolCallBubble";
 import { formatAbsoluteTime, formatRelativeTime } from "../utils/time";
 import { messageTokens } from "../utils/tokens";
+import { formatBytes } from "@/utils/format";
 
 interface MessageItemProps {
   message: ChatMessage;
   isLastAssistant: boolean;
   streaming: boolean;
   streamingThisMessage: boolean;
-  onCopy: () => void;
-  onEditUser?: (newContent: string) => void;
-  onRegenerate?: () => void;
-  onRetry?: () => void;
-  onDelete: () => void;
+  onCopy: (msg: ChatMessage) => void;
+  onEditUser?: (msg: ChatMessage, newContent: string) => void;
+  onRegenerate?: (msg: ChatMessage) => void;
+  onRetry?: (msg: ChatMessage) => void;
+  onDelete: (msg: ChatMessage) => void;
   endpointLookup?: (toolName: string) => EndpointMeta | null;
-}
-
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
 function statusTone(status?: number): {
@@ -85,7 +80,7 @@ function prettyBody(content: string): string {
   }
 }
 
-export function MessageItem({
+export const MessageItem = memo(function MessageItem({
   message,
   streaming,
   streamingThisMessage,
@@ -102,6 +97,12 @@ export function MessageItem({
   const [thinkingOpen, setThinkingOpen] = useState(streamingThisMessage);
   const [toolResultOpen, setToolResultOpen] = useState(false);
 
+  // 仅当用户展开工具结果 <details> 时才执行 JSON 格式化，避免流式期间反复 parse 所有折叠的历史工具输出
+  const formattedToolBody = useMemo(
+    () => (message.role === "tool" && toolResultOpen ? prettyBody(message.content) : ""),
+    [message.role, message.content, toolResultOpen],
+  );
+
   useEffect(() => {
     setThinkingOpen(streamingThisMessage);
   }, [streamingThisMessage]);
@@ -115,7 +116,7 @@ export function MessageItem({
     const trimmed = editValue.trim();
     setEditing(false);
     if (trimmed && trimmed !== message.content && onEditUser) {
-      onEditUser(trimmed);
+      onEditUser(message, trimmed);
     }
   }
 
@@ -210,13 +211,21 @@ export function MessageItem({
                 {formatRelativeTime(message.createdAt)}
               </span>
             </summary>
-            <pre className="font-mono whitespace-pre-wrap break-all mt-2 max-h-96 overflow-auto text-[11px]">
-              {prettyBody(message.content)}
-            </pre>
+            {toolResultOpen && (
+              <pre className="font-mono whitespace-pre-wrap break-all mt-2 max-h-96 overflow-auto text-[11px]">
+                {formattedToolBody}
+              </pre>
+            )}
           </details>
         </div>
         <div className="opacity-60 group-hover:opacity-100 transition-opacity mt-2">
-          <MessageActions role="assistant" canRegenerate={false} streaming={streaming} onCopy={onCopy} onDelete={onDelete} />
+          <MessageActions
+            role="assistant"
+            canRegenerate={false}
+            streaming={streaming}
+            onCopy={() => onCopy(message)}
+            onDelete={() => onDelete(message)}
+          />
         </div>
       </div>
     );
@@ -235,7 +244,7 @@ export function MessageItem({
           {onRegenerate && (
             <button
               className="mt-2 px-2.5 py-1 text-xs rounded-lg bg-rose-500 text-white hover:bg-rose-600 disabled:opacity-60"
-              onClick={onRegenerate}
+              onClick={() => onRegenerate(message)}
               disabled={streaming}
             >
               重试
@@ -243,7 +252,13 @@ export function MessageItem({
           )}
         </div>
         <div className="opacity-60 group-hover:opacity-100 transition-opacity mt-2">
-          <MessageActions role="assistant" canRegenerate={false} streaming={streaming} onCopy={onCopy} onDelete={onDelete} />
+          <MessageActions
+            role="assistant"
+            canRegenerate={false}
+            streaming={streaming}
+            onCopy={() => onCopy(message)}
+            onDelete={() => onDelete(message)}
+          />
         </div>
       </div>
     );
@@ -257,10 +272,10 @@ export function MessageItem({
             role="user"
             canRegenerate={false}
             streaming={streaming}
-            onCopy={onCopy}
+            onCopy={() => onCopy(message)}
             onEdit={onEditUser ? startEdit : undefined}
-            onRetry={onRetry}
-            onDelete={onDelete}
+            onRetry={onRetry ? () => onRetry(message) : undefined}
+            onDelete={() => onDelete(message)}
           />
         </div>
       )}
@@ -355,12 +370,12 @@ export function MessageItem({
             role="assistant"
             canRegenerate={true}
             streaming={streaming}
-            onCopy={onCopy}
-            onRegenerate={onRegenerate}
-            onDelete={onDelete}
+            onCopy={() => onCopy(message)}
+            onRegenerate={onRegenerate ? () => onRegenerate(message) : undefined}
+            onDelete={() => onDelete(message)}
           />
         </div>
       )}
     </div>
   );
-}
+});

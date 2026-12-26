@@ -6,6 +6,7 @@ import { useProjectsStore } from "@/stores/projectsStore";
 import { openInEditor } from "@/services/db";
 import { getEditorForProject } from "@/utils/editor";
 import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 
 interface EditorContextMenuProps {
   project: Project;
@@ -55,7 +56,7 @@ export function EditorContextMenu({ project, position, onClose }: EditorContextM
       onClose();
     } catch (error) {
       console.error("Failed to open editor:", error);
-      alert("打开编辑器失败：" + error);
+      showToast("error", "打开编辑器失败", errMsg(error));
     }
   }
 

@@ -229,13 +229,7 @@ pub(super) async fn run_server(
     // 创建 shutdown 信号
     let ctrl = controller.clone();
     let shutdown_signal = async move {
-        loop {
-            if ctrl.is_stopped() {
-                break;
-            }
-            // 减少检测间隔，更快响应停止信号
-            tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
-        }
+        ctrl.wait_stopped().await;
     };
 
     // 运行服务器
@@ -249,23 +243,10 @@ pub(super) async fn run_server(
     Ok(())
 }
 
-/// API 代理处理器 - 使用 TCP 级别转发
-/// 代理请求的读取上限与超时。裸 `read_to_end` 没有任何边界：
-/// 目标服务器发多少就吃多少，一个大响应或慢连接就能拖垮整个静态服务进程。
-const PROXY_MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+/// 反向代理单次请求超时（仅守护响应头到达时间，响应体流式透传不受 32MB 内存缓冲限制）。
 const PROXY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-const PROXY_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// 反向代理。
-///
-/// 这里原本是约 170 行手写的 HTTP/1.1 客户端（裸 `TcpStream` + 自己拼请求、
-/// 自己解析响应头、自己解 chunked）。它有几个真问题：
-///   - 配置里写 `https://` 也会被剥掉 scheme 后走**明文** TCP，HTTPS 目标根本用不了；
-///   - `read_to_end` 无上限、无读超时，大响应或慢连接直接把服务拖垮；
-///   - 手写的 header/chunked 解析在边缘情况上与规范有出入。
-///
-/// 换成 reqwest（已是直接依赖，带 rustls）：协议正确、超时和大小边界齐全，
-/// 顺带删掉了 `decode_chunked` 那一整套手写解码。
+/// 反向代理（真流式透传请求体与响应体，避免整包读入内存造成 64MB+32MB 峰值，同时复用共享 HTTP 客户端）。
 async fn proxy_handler(
     State(state): State<ProxyState>,
     Path(path): Path<String>,
@@ -296,47 +277,27 @@ async fn proxy_handler(
 
     log::info!("代理请求: {} {} -> {}", method, uri, target_url);
 
-    let body_bytes = match axum::body::to_bytes(req.into_body(), PROXY_MAX_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            return (StatusCode::BAD_REQUEST, format!("读取请求体失败: {}", e)).into_response();
-        }
-    };
-
-    let client = match reqwest::Client::builder()
-        .timeout(PROXY_TIMEOUT)
-        .connect_timeout(PROXY_CONNECT_TIMEOUT)
-        // 代理要如实转发上游的重定向响应，不能自己跟过去
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("创建代理客户端失败: {}", e),
-            )
-                .into_response();
-        }
-    };
-
+    let client = crate::http_client::no_redirect();
     let mut outbound = client.request(method.clone(), &target_url);
     for (name, value) in headers.iter() {
         let name_str = name.as_str().to_lowercase();
-        // host 交给 reqwest 按目标地址重设；content-length 由 body 决定
+        // host 交给 reqwest 按目标地址重设；content-length 由流式 body 决定
         if name_str != "host" && name_str != "content-length" && !is_hop_by_hop_header(&name_str) {
             outbound = outbound.header(name, value);
         }
     }
-    if !body_bytes.is_empty() {
-        outbound = outbound.body(body_bytes.to_vec());
-    }
+    outbound = outbound.body(reqwest::Body::wrap_stream(req.into_body().into_data_stream()));
 
-    let resp = match outbound.send().await {
-        Ok(r) => r,
-        Err(e) => {
+    // 用 timeout 保护上游首包响应头，大文件响应体流式回传不受总时长限制
+    let resp = match tokio::time::timeout(PROXY_TIMEOUT, outbound.send()).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => {
             log::error!("代理请求失败: {} -> {}", target_url, e);
             return (StatusCode::BAD_GATEWAY, format!("代理请求失败: {}", e)).into_response();
+        }
+        Err(_) => {
+            log::error!("代理请求超时: {} -> {}", target_url, PROXY_TIMEOUT.as_secs());
+            return (StatusCode::GATEWAY_TIMEOUT, "代理请求超时").into_response();
         }
     };
 
@@ -348,38 +309,17 @@ async fn proxy_handler(
         }
     }
 
-    // 流式读取并在上限处停止（reqwest 已经替我们解好了 chunked）
-    let (body, truncated) = match crate::http_body::read_capped(resp, PROXY_MAX_BODY_BYTES).await {
-        Ok(v) => v,
-        Err(e) => {
-            return (StatusCode::BAD_GATEWAY, format!("读取代理响应失败: {}", e)).into_response();
-        }
-    };
-    if truncated {
-        log::warn!(
-            "代理响应超过 {} MB 上限，已截断: {}",
-            PROXY_MAX_BODY_BYTES / 1024 / 1024,
-            target_url
-        );
-    }
-
     if !status.is_success() {
-        log::warn!(
-            "代理响应: {} -> {} | body: {}",
-            target_url,
-            status,
-            String::from_utf8_lossy(&body).chars().take(200).collect::<String>()
-        );
+        log::warn!("代理响应: {} -> {}", target_url, status);
     }
 
     response_headers.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         header::HeaderValue::from_static("*"),
     );
-    // 长度已由实际 body 决定；chunked 也已经解开，这两个头必须去掉，否则与实际不符
-    response_headers.remove(header::CONTENT_LENGTH);
     response_headers.remove(header::TRANSFER_ENCODING);
 
+    let body = Body::from_stream(resp.bytes_stream());
     (status, response_headers, body).into_response()
 }
 

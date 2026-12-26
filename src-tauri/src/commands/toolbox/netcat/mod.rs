@@ -224,6 +224,7 @@ pub async fn netcat_start_session(
             tcp_server::shutdown_all_clients(&session_id).await;
         }
         SessionMode::Client => {
+            tcp_client::set_client_shutdown_flag(&session_id).await;
             tcp_client::TCP_SENDERS.write().await.remove(&session_id);
         }
     }
@@ -550,16 +551,12 @@ pub async fn netcat_send_message(
     };
 
     // 保存到会话
-    {
+    let message = {
         let mut s = session_state.write().await;
-        s.messages.push(message.clone());
         s.session.message_count += 1;
         s.session.last_activity = Some(now);
-
-        if s.messages.len() > 1000 {
-            s.messages.remove(0);
-        }
-    }
+        s.push_message(message)
+    };
 
     log::info!("Netcat 消息发送成功");
     Ok(message)
@@ -670,11 +667,7 @@ async fn mirror_tcp_server_send_to_local_clients(
             session.session.bytes_received += data.len() as u64;
             session.session.message_count += 1;
             session.session.last_activity = Some(now);
-            session.messages.push(message.clone());
-
-            if session.messages.len() > 1000 {
-                session.messages.remove(0);
-            }
+            let message = session.push_message(message);
 
             (session.session.id.clone(), message)
         };
@@ -776,7 +769,7 @@ pub async fn netcat_clear_messages(
     let sessions = state.sessions.read().await;
     let session_state = sessions.get(&session_id).ok_or("会话不存在")?;
     let mut s = session_state.write().await;
-    s.messages.clear();
+    s.clear_messages();
     Ok(())
 }
 
@@ -821,8 +814,7 @@ pub struct HttpFetchConfig {
 #[tauri::command]
 #[specta::specta]
 pub async fn netcat_fetch_http(config: HttpFetchConfig) -> AppResult<String> {
-    use reqwest::{Client, Method};
-    use std::time::Duration;
+    use reqwest::Method;
 
     log::info!(
         "Netcat HTTP 请求: url={}, method={:?}",
@@ -830,15 +822,8 @@ pub async fn netcat_fetch_http(config: HttpFetchConfig) -> AppResult<String> {
         config.method
     );
 
-    // 创建 HTTP 客户端，配置更宽松的选项
-    let client = Client::builder()
-        .timeout(Duration::from_secs(10))
-        .connect_timeout(Duration::from_secs(5))
-        .no_proxy() // 禁用系统代理
-        .user_agent("CodeShelf-Netcat/1.0")
-        .danger_accept_invalid_certs(true) // 接受无效证书（用于本地测试）
-        .build()
-        .map_err(|e| crate::error::AppError::from(format!("创建 HTTP 客户端失败: {}", e)))?;
+    // 复用共享本地调试 HTTP 客户端（禁用系统代理、接受自签证书、10s 超时）
+    let client = crate::http_client::insecure_local();
 
     // 解析 HTTP 方法
     let method = match config
@@ -909,16 +894,17 @@ pub async fn netcat_fetch_http(config: HttpFetchConfig) -> AppResult<String> {
         .unwrap_or("")
         .to_string();
 
-    let text = response
-        .text()
+    // 封顶读取 4MB，防止异常超大 HTTP 响应打爆内存
+    let (text, _truncated) = crate::http_body::read_text_capped(response, 4 * 1024 * 1024)
         .await
         .map_err(|e| crate::error::AppError::from(format!("读取响应失败: {}", e)))?;
 
+    let preview: String = text.chars().take(100).collect();
     log::info!(
         "Netcat HTTP 响应: {} bytes, content-type={}, preview={}",
         text.len(),
         content_type,
-        &text[..text.len().min(100)]
+        preview
     );
 
     // 如果是 JSON 并且指定了路径，则提取
@@ -926,10 +912,8 @@ pub async fn netcat_fetch_http(config: HttpFetchConfig) -> AppResult<String> {
         if let Some(path) = config.json_path {
             if !path.trim().is_empty() {
                 let result = extract_json_path(&text, &path)?;
-                log::info!(
-                    "Netcat HTTP JSON 提取结果: {}",
-                    &result[..result.len().min(100)]
-                );
+                let res_preview: String = result.chars().take(100).collect();
+                log::info!("Netcat HTTP JSON 提取结果: {}", res_preview);
                 return Ok(result);
             }
         }

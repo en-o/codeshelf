@@ -142,8 +142,8 @@ pub enum ServerMessage {
     Error { message: String },
 }
 
-/// 单个连接的发送通道
-pub type PeerSender = mpsc::UnboundedSender<ServerMessage>;
+/// 单个连接的发送通道（有界 64 条，防止慢速/半开客户端无限积压消息撑爆内存）
+pub type PeerSender = mpsc::Sender<ServerMessage>;
 
 /// 服务器全局状态
 pub struct AppState {
@@ -377,7 +377,7 @@ pub fn list_local_ipv4() -> Vec<(String, String)> {
         Lazy::new(|| Mutex::new(None));
 
     {
-        let guard = CACHE.lock().unwrap();
+        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((ts, ref data)) = *guard {
             if ts.elapsed() < Duration::from_secs(30) {
                 return data.clone();
@@ -386,7 +386,7 @@ pub fn list_local_ipv4() -> Vec<(String, String)> {
     }
 
     let result = collect_local_ipv4();
-    let mut guard = CACHE.lock().unwrap();
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *guard = Some((Instant::now(), result.clone()));
     result
 }

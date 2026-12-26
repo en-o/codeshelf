@@ -41,10 +41,6 @@ export interface CreateChatSessionInput {
   modelId: string;
 }
 
-export async function getChatHistoryDir(): Promise<string> {
-  return invoke("get_chat_history_dir");
-}
-
 export async function migrateChatHistoryDir(newDir: string): Promise<string> {
   return invoke("migrate_chat_history_dir", { newDir });
 }
@@ -103,10 +99,6 @@ export async function saveCompaction(input: {
   model?: string;
 }): Promise<CompactionMeta> {
   return invoke("save_compaction", { input });
-}
-
-export async function listCompactions(sessionId: string): Promise<CompactionIndex> {
-  return invoke("list_compactions", { sessionId });
 }
 
 export async function getCompaction(
@@ -206,14 +198,6 @@ export interface Skill {
 
 export async function listSkills(): Promise<Skill[]> {
   return invoke("list_skills");
-}
-
-export async function saveSkill(skill: Skill): Promise<void> {
-  return invoke("save_skill", { skill });
-}
-
-export async function deleteSkill(name: string): Promise<void> {
-  return invoke("delete_skill", { name });
 }
 
 // ========== @ mention ==========

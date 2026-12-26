@@ -1,12 +1,11 @@
 import { useEffect, useState, lazy, Suspense } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { MainLayout } from "@/components/layout";
 import { ToastContainer, UpdateNotification, ShortcutQuickLookup, ClipboardQuickAccess, AppContextMenu, showToast } from "@/components/ui";
 import { ConfirmHost } from "@/components/common/useConfirm";
 import { StartupErrorScreen } from "@/components/common/StartupErrorScreen";
-import { commands, type ExternalAddEvent, type StartupStatus } from "@/bindings";
+import type { ExternalAddEvent, StartupStatus } from "@/bindings";
 
 // 页面按需加载：各 page 拆成独立 chunk，避免初始 index.js 突破 1MB。
 // 各 page 模块都是 named export，所以用 .then 包一层成 default。
@@ -22,21 +21,11 @@ import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import { useEditorsStore, type EditorConfig, type TerminalConfig } from "@/stores/editorsStore";
 import { useNotificationsStore } from "@/stores/notificationsStore";
 import { useProjectsStore } from "@/stores/projectsStore";
-import { useResumeStore } from "@/stores/resumeStore";
 import { useSettingsStore, type Theme } from "@/stores/settingsStore";
 import { useUiStore } from "@/stores/uiStore";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import type { Project, Notification, AppShortcutBinding, AiProviderConfig } from "@/types";
 import type { ToolType } from "@/types/toolbox";
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 1000 * 60 * 5, // 5 minutes
-      retry: 1,
-    },
-  },
-});
 
 function PageFallback() {
   return (
@@ -100,8 +89,8 @@ async function initializeApp() {
   }
 
   try {
-    // 并行加载，但逐项容错
-    const [settings, labels, categories, editors, terminal, projects, uiState, notifications, appShortcuts, aiProviders, sensitiveFilePatterns, savedResumes] = await Promise.all([
+    // 并行加载，但逐项容错（savedResumes 改为打开简历工具时按需懒加载，避免冷启常驻大体积简历与头像）
+    const [settings, labels, categories, editors, terminal, projects, uiState, notifications, appShortcuts, aiProviders, sensitiveFilePatterns] = await Promise.all([
       load("应用设置", {} as AppSettings, () => invoke<AppSettings>("get_app_settings")),
       load("标签", [] as string[], () => invoke<string[]>("get_labels")),
       load("分类", [] as string[], () => invoke<string[]>("get_categories")),
@@ -113,7 +102,6 @@ async function initializeApp() {
       load("快捷键", [] as AppShortcutBinding[], () => invoke<AppShortcutBinding[]>("get_app_shortcuts")),
       load("AI 供应商", [] as AiProviderConfig[], () => invoke<AiProviderConfig[]>("get_ai_providers")),
       load("敏感文件规则", [] as string[], () => invoke<string[]>("get_sensitive_file_patterns")),
-      load("简历数据", [] as unknown[], () => invoke<unknown[]>("get_resumes")),
     ]);
 
     // 转换终端配置格式
@@ -163,7 +151,6 @@ async function initializeApp() {
     });
     useNotificationsStore.setState({ notifications: notificationsFormatted });
     useAiProvidersStore.setState({ aiProviders: normalizedAiProviders });
-    useResumeStore.getState().setSavedResumes(savedResumes || []);
     useUiStore.setState({ initialized: true });
 
     // 有域加载失败时必须说出来。静默用默认值启动，用户会以为数据真的没了，
@@ -192,9 +179,9 @@ function AppContent() {
   // 数据目录不可写 / 库打不开 / 迁移失败时继续加载，等于用空状态覆盖用户数据。
   useEffect(() => {
     (async () => {
-      const res = await commands.getStartupStatus().catch(() => null);
-      if (res && res.status === "ok" && res.data.fatalError) {
-        setStartupError(res.data);
+      const status = await invoke<StartupStatus>("get_startup_status").catch(() => null);
+      if (status?.fatalError) {
+        setStartupError(status);
         return;
       }
       initializeApp();
@@ -305,11 +292,7 @@ function AppContent() {
 }
 
 function App() {
-  return (
-    <QueryClientProvider client={queryClient}>
-      <AppContent />
-    </QueryClientProvider>
-  );
+  return <AppContent />;
 }
 
 export default App;

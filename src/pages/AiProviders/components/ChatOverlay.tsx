@@ -170,8 +170,11 @@ export function ChatOverlay({ providers, onClose }: ChatOverlayProps) {
           const messages = [...updated.messages];
           const last = messages[messages.length - 1];
           if (last?.role === "assistant") {
-            last.content = currentContent;
-            last.thinkingContent = currentThinking || last.thinkingContent;
+            messages[messages.length - 1] = {
+              ...last,
+              content: currentContent,
+              thinkingContent: currentThinking || last.thinkingContent,
+            };
           } else {
             messages.push(buildMessage("assistant", currentContent, currentThinking));
           }

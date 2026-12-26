@@ -207,15 +207,6 @@ fn strip_verbatim_prefix(path: &str) -> String {
     path.to_string()
 }
 
-/// 从路径推导项目名（取最后一段目录名）
-fn derive_project_name(path: &str) -> String {
-    PathBuf::from(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "Unknown".to_string())
-}
-
 /// 按路径查已有项目（查重用）
 async fn fetch_project_by_path(path: &str) -> AppResult<Option<Project>> {
     let id: Option<(String,)> = sqlx::query_as("SELECT id FROM projects WHERE path = ?")
@@ -322,42 +313,6 @@ pub async fn create_project(input: CreateProjectInput) -> AppResult<Project> {
         last_opened: None,
         editor_id: None,
         claude_env_name: None,
-    })
-}
-
-/// 只给了路径时的添加结果。`created = false` 表示书架里已有，
-/// 前端据此提示「已在书架中」并定位过去，而不是报错。
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-pub struct AddProjectByPathResult {
-    pub project: Project,
-    pub created: bool,
-}
-
-/// 只凭一个路径添加项目：拖拽、命令行 `--add-project`、文件管理器右键共用。
-/// 名字从目录名推导，标签留空，用户之后自己补。
-#[tauri::command]
-#[specta::specta]
-pub async fn add_project_by_path(path: String) -> AppResult<AddProjectByPathResult> {
-    let path = normalize_project_path(&path)?;
-
-    if let Some(project) = fetch_project_by_path(&path).await? {
-        return Ok(AddProjectByPathResult {
-            project,
-            created: false,
-        });
-    }
-
-    let project = create_project(CreateProjectInput {
-        name: derive_project_name(&path),
-        path,
-        tags: None,
-        labels: None,
-    })
-    .await?;
-
-    Ok(AddProjectByPathResult {
-        project,
-        created: true,
     })
 }
 
@@ -857,11 +812,5 @@ mod tests {
         assert!(normalize_project_path(&file.to_string_lossy()).is_err());
 
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn test_derive_project_name() {
-        let sep = std::path::MAIN_SEPARATOR;
-        assert_eq!(derive_project_name(&format!("{sep}a{sep}b{sep}my-proj")), "my-proj");
     }
 }

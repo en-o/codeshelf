@@ -2,14 +2,12 @@ use crate::error::AppResult;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use futures::StreamExt;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use sqlx::Acquire;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::RwLock;
 
 use crate::storage::db::pool;
 use crate::storage::{
@@ -109,18 +107,34 @@ impl ChatStreamEvent {
     }
 }
 
-static CHAT_ABORTS: Lazy<Arc<RwLock<HashMap<String, tokio::task::AbortHandle>>>> =
-    Lazy::new(|| Arc::new(RwLock::new(HashMap::new())));
+static CHAT_ABORTS: Lazy<std::sync::Mutex<HashMap<String, (u64, tokio::task::AbortHandle)>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
-/// 复用的 HTTP 客户端：设连接超时 + TCP keepalive；
-/// 流式请求不设整体超时（长连接），仅靠 connect_timeout 守护拨号阶段。
-static HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
-    reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .tcp_keepalive(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
-});
+static CHAT_ABORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// RAII 守卫：流任务无论是正常 `[DONE]`、EOF、报错还是被外部 `abort()`，
+/// 退出时都会同步从全局 `CHAT_ABORTS` 摘除自身条目，彻底杜绝长期运行下的内存泄漏。
+struct ChatAbortGuard {
+    request_id: String,
+    token: u64,
+}
+
+impl Drop for ChatAbortGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = CHAT_ABORTS.lock() {
+            if map.get(&self.request_id).is_some_and(|(tok, _)| *tok == self.token) {
+                map.remove(&self.request_id);
+            }
+        }
+    }
+}
+
+/// 单行 SSE 缓冲上限（4MB），防止上游不发送换行符导致缓冲无限增长。
+const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// 流式读取单分片空闲超时（180s），防止半开 TCP 永久挂起任务。
+const SSE_CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+/// 非 2xx 错误响应体读取上限（64KB）。
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 // ============== 物理目录（仅 tasks.json 还在用） ==============
 //
@@ -860,9 +874,10 @@ pub async fn get_compaction(
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_cancel(request_id: String) -> AppResult<()> {
-    let mut map = CHAT_ABORTS.write().await;
-    if let Some(handle) = map.remove(&request_id) {
-        handle.abort();
+    if let Ok(mut map) = CHAT_ABORTS.lock() {
+        if let Some((_, handle)) = map.remove(&request_id) {
+            handle.abort();
+        }
     }
     Ok(())
 }
@@ -998,39 +1013,78 @@ fn build_chat_payload(
     Ok((url, headers, payload))
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn chat_complete(request: ChatStreamRequest) -> AppResult<String> {
-    let (url, headers, body) = build_chat_payload(&request, false)?;
-    let client = HTTP_CLIENT.clone();
-    let response = client
+/// 共享的非流式单轮 LLM 文本补全：供 chat_bridge / workflows / docker::ai 共用，
+/// 统一复用全局 `http_client::default()` 与有上限错误体读取，消除三处 45 行重复实现。
+pub async fn complete_simple(
+    base_url: &str,
+    api_key: Option<&str>,
+    model_name: &str,
+    prompt: &str,
+) -> AppResult<String> {
+    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let mut req = crate::http_client::default()
         .post(&url)
-        .headers(headers)
-        .json(&body)
+        .timeout(std::time::Duration::from_secs(120))
+        .json(&serde_json::json!({
+            "model": model_name,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": false,
+        }));
+    if let Some(key) = api_key {
+        if !key.trim().is_empty() {
+            req = req.bearer_auth(key);
+        }
+    }
+    let resp = req
         .send()
         .await
-        .map_err(|e| crate::error::AppError::from(format!("请求失败: {}", e)))?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
+        .map_err(|e| crate::error::AppError::from(format!("LLM 请求失败: {}", e)))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = crate::http_body::read_text_capped(resp, MAX_ERROR_BODY_BYTES)
+            .await
+            .map(|(t, _)| t)
+            .unwrap_or_default();
         return Err(crate::error::AppError::from(format!(
-            "HTTP {}: {}",
+            "LLM {}: {}",
             status, text
         )));
     }
-    let parsed: serde_json::Value = response
-        .json()
+    let (raw, _) = crate::http_body::read_text_capped(resp, 8 * 1024 * 1024)
         .await
-        .map_err(|e| crate::error::AppError::from(format!("解析响应失败: {}", e)))?;
-    let content = parsed
-        .get("choices")
-        .and_then(|v| v.get(0))
-        .and_then(|v| v.get("message"))
-        .and_then(|v| v.get("content"))
+        .map_err(crate::error::AppError::from)?;
+    let body: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| crate::error::AppError::from(format!("LLM 响应解析失败: {}", e)))?;
+    Ok(body
+        .pointer("/choices/0/message/content")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| crate::error::AppError::from("AI 返回无 content".to_string()))?
-        .to_string();
-    Ok(content)
+        .unwrap_or("")
+        .to_string())
+}
+
+/// 按 provider_id + model_id 查找配置并执行单轮非流式补全。
+pub async fn complete_with_provider(
+    provider_id: &str,
+    model_id: &str,
+    prompt: &str,
+) -> AppResult<String> {
+    let providers = crate::commands::settings::get_ai_providers().await?;
+    let provider = providers
+        .iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| crate::error::AppError::from(format!("未找到 provider: {}", provider_id)))?;
+    let model = provider
+        .models
+        .iter()
+        .find(|m| m.id == model_id)
+        .ok_or_else(|| crate::error::AppError::from(format!("未找到 model: {}", model_id)))?;
+    complete_simple(
+        &provider.base_url,
+        provider.api_key.as_deref(),
+        &model.model,
+        prompt,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1040,10 +1094,16 @@ pub async fn chat_stream(app: AppHandle, request: ChatStreamRequest) -> AppResul
     let use_stream = request.stream.unwrap_or(true);
     let (url, headers, body) = build_chat_payload(&request, use_stream)?;
 
-    let client = HTTP_CLIENT.clone();
+    let client = crate::http_client::default().clone();
+    let abort_token = CHAT_ABORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let guard_request_id = request_id.clone();
 
     let app_handle = app.clone();
     let handle = tokio::spawn(async move {
+        let _abort_guard = ChatAbortGuard {
+            request_id: guard_request_id,
+            token: abort_token,
+        };
         let response = client.post(&url).headers(headers).json(&body).send().await;
 
         let send_error = |err: String| async {
@@ -1063,15 +1123,18 @@ pub async fn chat_stream(app: AppHandle, request: ChatStreamRequest) -> AppResul
 
         if !response.status().is_success() {
             let status = response.status();
-            let text = response.text().await.unwrap_or_default();
+            let text = crate::http_body::read_text_capped(response, MAX_ERROR_BODY_BYTES)
+                .await
+                .map(|(t, _)| t)
+                .unwrap_or_default();
             send_error(format!("HTTP {}: {}", status, text)).await;
             return;
         }
 
         if !use_stream {
-            // 非流式：一次性读取
-            let text = match response.text().await {
-                Ok(t) => t,
+            // 非流式：一次性读取（封顶 16MB 防异常超大响应 OOM）
+            let text = match crate::http_body::read_text_capped(response, 16 * 1024 * 1024).await {
+                Ok((t, _)) => t,
                 Err(err) => {
                     send_error(format!("读取响应失败: {}", err)).await;
                     return;
@@ -1149,16 +1212,31 @@ pub async fn chat_stream(app: AppHandle, request: ChatStreamRequest) -> AppResul
         // 字节缓冲而非字符串缓冲：网络分片可能把多字节 UTF-8 字符（中文）切成两半，
         // 按 chunk 做 from_utf8_lossy 会产生 � 乱码；按 \n 切完整行后再转字符串就没有这个问题。
         let mut buffer: Vec<u8> = Vec::new();
+        let mut cursor: usize = 0;
         let mut last_finish: Option<String> = None;
         let mut last_usage: Option<TokenUsage> = None;
 
-        while let Some(chunk) = stream.next().await {
-            match chunk {
+        loop {
+            let next_chunk = match tokio::time::timeout(SSE_CHUNK_TIMEOUT, stream.next()).await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(_) => {
+                    send_error("流式响应长时间无数据（180s 超时）".to_string()).await;
+                    return;
+                }
+            };
+            match next_chunk {
                 Ok(bytes) => {
+                    if buffer.len() - cursor + bytes.len() > MAX_SSE_LINE_BYTES {
+                        send_error("单行 SSE 响应超过 4MB 上限，已中止读取".to_string()).await;
+                        return;
+                    }
                     buffer.extend_from_slice(&bytes);
-                    while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
-                        let line_bytes: Vec<u8> = buffer.drain(..=pos).collect();
-                        let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
+                    while let Some(rel_pos) = buffer[cursor..].iter().position(|&b| b == b'\n') {
+                        let end = cursor + rel_pos;
+                        let line_raw = String::from_utf8_lossy(&buffer[cursor..end]);
+                        let line = line_raw.trim();
+                        cursor = end + 1;
                         if line.is_empty() || !line.starts_with("data:") {
                             continue;
                         }
@@ -1238,6 +1316,13 @@ pub async fn chat_stream(app: AppHandle, request: ChatStreamRequest) -> AppResul
                             }
                         }
                     }
+                    if cursor == buffer.len() {
+                        buffer.clear();
+                        cursor = 0;
+                    } else if cursor >= 64 * 1024 {
+                        buffer.drain(..cursor);
+                        cursor = 0;
+                    }
                 }
                 Err(err) => {
                     let mut ev = ChatStreamEvent::new(&request_id);
@@ -1258,6 +1343,10 @@ pub async fn chat_stream(app: AppHandle, request: ChatStreamRequest) -> AppResul
     });
 
     let abort = handle.abort_handle();
-    CHAT_ABORTS.write().await.insert(request.request_id, abort);
+    if let Ok(mut map) = CHAT_ABORTS.lock() {
+        if !handle.is_finished() {
+            map.insert(request.request_id, (abort_token, abort));
+        }
+    }
     Ok(())
 }

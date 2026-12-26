@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Link2, CheckCircle2, XCircle, ArrowDown, ArrowUp, AlertTriangle } from "lucide-react";
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 
 interface AppSettings {
   chat_bridge_enabled?: boolean;
@@ -45,19 +46,28 @@ export function ChatBridgeSettings() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     let unlisten: UnlistenFn | null = null;
     listen<BridgeEvent>("chat-bridge-event", (e) => {
       setEvents((prev) => [e.payload, ...prev].slice(0, 30));
-    }).then((u) => { unlisten = u; });
-    return () => { if (unlisten) unlisten(); };
+    }).then((u) => {
+      if (cancelled) {
+        u();
+      } else {
+        unlisten = u;
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
   }, []);
 
   async function save(patch: Partial<AppSettings>) {
     try {
       await invoke("save_app_settings", { input: patch });
     } catch (e) {
-      // Tauri invoke 的后端错误是纯字符串，不是 Error 实例
-      showToast("error", typeof e === "string" && e ? e : e instanceof Error ? e.message : "保存失败");
+      showToast("error", errMsg(e, "保存失败"));
     }
   }
 
@@ -69,7 +79,7 @@ export function ChatBridgeSettings() {
       const msg = await invoke<string>("chat_bridge_test", { relay: relay.trim() });
       setTestResult(msg);
     } catch (e) {
-      setTestResult(e instanceof Error ? e.message : "连通测试失败");
+      setTestResult(errMsg(e, "连通测试失败"));
     } finally {
       setTesting(false);
     }

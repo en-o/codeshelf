@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { ExternalLink, Server } from "lucide-react";
 import { showToast } from "@/components/ui";
+import { confirmDialog } from "@/components/common/useConfirm";
 import {
   ClientAuthGuide,
   ConfigBlock,
@@ -63,9 +64,12 @@ export function McpGatewaySettings() {
 
   async function handleStop() {
     if (status?.running && activeKeys.length > 0) {
-      const proceed = confirm(
-        `确认停止 MCP Gateway 吗？\n\n当前有 ${activeKeys.length} 条可用密钥，所有正在使用网关的客户端会立即断开。`,
-      );
+      const proceed = await confirmDialog({
+        title: "确认停止 MCP Gateway 吗？",
+        description: `当前有 ${activeKeys.length} 条可用密钥，所有正在使用网关的客户端会立即断开。`,
+        variant: "warning",
+        confirmLabel: "停止",
+      });
       if (!proceed) return;
     }
     await stopGateway();

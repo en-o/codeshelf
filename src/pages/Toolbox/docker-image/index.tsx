@@ -1,6 +1,6 @@
 import { Box, CheckCircle2, FolderOpen, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui";
-import { ToolPanelHeader } from "../index";
+import { ToolPanelHeader } from "../ToolPanelHeader";
 import { BuildPanel } from "./BuildPanel";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 import { ContainerConfigDialog } from "./ContainerConfigDialog";

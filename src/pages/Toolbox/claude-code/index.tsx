@@ -1,6 +1,8 @@
 // Claude Code 配置管理器 - 主组件
 
 import { showToast } from "@/components/ui/Toast";
+import { confirmDialog } from "@/components/common/useConfirm";
+import { errMsg } from "@/utils/errMsg";
 import { useState, useEffect } from "react";
 import {
   Terminal,
@@ -12,7 +14,7 @@ import {
 } from "lucide-react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile, readTextFile } from "@tauri-apps/plugin-fs";
-import { ToolPanelHeader } from "../index";
+import { ToolPanelHeader } from "../ToolPanelHeader";
 import { Button } from "@/components/ui";
 import { LoadingSpinner } from "@/components/common";
 import {
@@ -228,7 +230,7 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       }
     } catch (err) {
       console.error("选择路径失败:", err);
-      alert(`选择路径失败: ${err}`);
+      showToast("error", "选择路径失败", errMsg(err));
     }
   }
 
@@ -274,11 +276,11 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
         setSelectedEnv(prev => prev ? { ...prev, ...info, envName: prev.envName, envType: prev.envType } : null);
         saveClaudeInstallationsCache(updatedInstallations).catch(console.error);
       } else {
-        alert("无法识别该路径为有效的 Claude Code 安装");
+        showToast("warning", "无法识别该路径为有效的 Claude Code 安装");
       }
     } catch (checkErr) {
       console.error("路径检测失败:", checkErr);
-      alert(`路径检测失败: ${checkErr}`);
+      showToast("error", "路径检测失败", errMsg(checkErr));
     }
   }
 
@@ -322,7 +324,7 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       setIsEditingFile(false);
     } catch (err) {
       console.error("保存文件失败:", err);
-      alert(`保存文件失败: ${err}`);
+      showToast("error", "保存文件失败", errMsg(err));
     } finally {
       setSavingFile(false);
     }
@@ -334,7 +336,7 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       await openClaudeConfigDir(selectedEnv.envType, selectedEnv.envName, selectedEnv.configDir);
     } catch (err) {
       console.error("打开目录失败:", err);
-      alert(`打开目录失败: ${err}`);
+      showToast("error", "打开目录失败", errMsg(err));
     }
   }
 
@@ -350,12 +352,12 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
           const homeDir = configDirInfo.linuxPath.replace("/.claude", "");
           configDir = configDir.replace("~", homeDir);
         } catch {
-          alert("无法获取 WSL home 目录，请使用完整路径如 /home/用户名/.claude");
+          showToast("warning", "无法获取 WSL home 目录", "请使用完整路径如 /home/用户名/.claude");
           return;
         }
       }
       if (!configDir.startsWith("/")) {
-        alert("请输入 Linux 绝对路径，如 /home/用户名/.claude 或 ~/.claude");
+        showToast("warning", "路径格式无效", "请输入 Linux 绝对路径，如 /home/用户名/.claude 或 ~/.claude");
         return;
       }
       configDir = `\\\\wsl.localhost\\${distro}${configDir.replace(/\//g, "\\")}`;
@@ -372,7 +374,7 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       saveClaudeInstallationsCache(updatedInstallations).catch(console.error);
     } catch (err) {
       console.error("更新配置目录失败:", err);
-      alert(`更新配置目录失败: ${err}`);
+      showToast("error", "更新配置目录失败", errMsg(err));
     }
   }
 
@@ -407,7 +409,7 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       await loadProfiles();
     } catch (err) {
       console.error("启用档案失败:", err);
-      alert(`启用配置档案失败: ${err}`);
+      showToast("error", "启用配置档案失败", errMsg(err));
     } finally {
       setActivatingProfile(false);
     }
@@ -438,7 +440,7 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       await loadProfiles();
     } catch (err) {
       console.error("保存档案失败:", err);
-      alert(`保存配置档案失败: ${err}`);
+      showToast("error", "保存配置档案失败", errMsg(err));
     }
   }
 
@@ -451,7 +453,7 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       await loadProfiles();
     } catch (err) {
       console.error("创建档案失败:", err);
-      alert(`创建配置档案失败: ${err}`);
+      showToast("error", "创建配置档案失败", errMsg(err));
     }
   }
 
@@ -482,14 +484,14 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       await loadProfiles();
     } catch (err) {
       console.error("删除档案失败:", err);
-      alert(`删除配置档案失败: ${err}`);
+      showToast("error", "删除配置档案失败", errMsg(err));
     }
   }
 
   async function handleExportProfiles(profile?: ConfigProfile) {
     const profilesToExport = profile ? [profile] : profiles;
     if (profilesToExport.length === 0) {
-      alert("没有可导出的配置档案");
+      showToast("info", "没有可导出的配置档案");
       return;
     }
 
@@ -517,12 +519,11 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       if (filePath) {
         const content = JSON.stringify(exportData, null, 2);
         await writeTextFile(filePath, content);
-        alert(profile ? `已导出配置档案: ${profile.name}` : `成功导出 ${profilesToExport.length} 个配置档案`);
+        showToast("success", "导出成功", profile ? `已导出配置档案: ${profile.name}` : `成功导出 ${profilesToExport.length} 个配置档案`);
       }
     } catch (err) {
       console.error("导出失败:", err);
-      const errorMsg = err instanceof Error ? err.message : String(err);
-      alert(`导出配置档案失败: ${errorMsg}`);
+      showToast("error", "导出配置档案失败", errMsg(err));
     }
   }
 
@@ -540,7 +541,7 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       const importData = JSON.parse(content);
 
       if (!importData.profiles || !Array.isArray(importData.profiles)) {
-        alert("无效的配置档案文件格式");
+        showToast("warning", "无效的配置档案文件格式");
         return;
       }
 
@@ -551,9 +552,13 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       let overwrite = false;
       if (duplicates.length > 0) {
         const duplicateNames = duplicates.map((p: { name: string }) => p.name).join(", ");
-        overwrite = confirm(
-          `以下配置档案已存在：\n${duplicateNames}\n\n是否覆盖这些档案？\n\n点击"确定"覆盖，点击"取消"跳过已存在的档案。`,
-        );
+        overwrite = await confirmDialog({
+          title: "覆盖已存在的配置档案？",
+          description: `以下配置档案已存在：\n${duplicateNames}\n\n点击“覆盖”替换同名档案，点击“跳过”保留现有档案。`,
+          variant: "warning",
+          confirmLabel: "覆盖",
+          cancelLabel: "跳过",
+        });
       }
 
       let imported = 0;
@@ -600,10 +605,10 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       if (imported > 0) messages.push(`新增 ${imported} 个`);
       if (updated > 0) messages.push(`更新 ${updated} 个`);
       if (skipped > 0) messages.push(`跳过 ${skipped} 个`);
-      alert(`导入完成：${messages.join("，")}`);
+      showToast("success", "导入完成", messages.join("，"));
     } catch (err) {
       console.error("导入失败:", err);
-      alert(`导入配置档案失败: ${err}`);
+      showToast("error", "导入配置档案失败", errMsg(err));
     }
   }
 
@@ -620,7 +625,7 @@ export function ClaudeCodeManager({ onBack }: ClaudeCodeManagerProps) {
       setShowLaunchMenu(false);
     } catch (err) {
       console.error("启动 Claude 失败:", err);
-      alert(`启动 Claude 失败: ${err}`);
+      showToast("error", "启动 Claude 失败", errMsg(err));
     }
   }
 

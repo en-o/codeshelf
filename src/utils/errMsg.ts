@@ -14,7 +14,7 @@
  *
  * 这里把两种形态都兜住，并保留 fallback 供真的拿不到信息时使用。
  */
-export function errMsg(e: unknown, fallback: string): string {
+export function errMsg(e: unknown, fallback = ""): string {
   if (typeof e === "string" && e.trim()) return e;
   if (e instanceof Error && e.message) return e.message;
   // 后端偶尔会返回结构化对象（如 { message: "..." }）

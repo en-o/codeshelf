@@ -1,16 +1,13 @@
 import { readDir } from "@tauri-apps/plugin-fs";
 import { join } from "@tauri-apps/api/path";
-import type { AiModelConfig, AiProviderConfig, ChatMessage } from "@/types";
+import type { ChatMessage } from "@/types";
+import { newId } from "@/utils/id";
 
-export interface ModelOption {
-  providerId: string;
-  providerName: string;
-  modelId: string;
-  model: AiModelConfig;
-  baseUrl: string;
-  apiKey?: string;
-  key: string;
-}
+export {
+  buildModelOptions,
+  getDefaultOptionKey,
+  type ModelOption,
+} from "@/utils/aiModels";
 
 export interface AttachedFile {
   name: string;
@@ -27,45 +24,6 @@ export const TEXT_EXTENSIONS = [
   "csv", "log", "env", "conf", "gitignore", "dockerfile",
 ];
 
-export function buildModelOptions(providers: AiProviderConfig[]): ModelOption[] {
-  const options: ModelOption[] = [];
-  for (const p of providers) {
-    if (!p.enabled) continue;
-    for (const m of p.models) {
-      if (!m.enabled) continue;
-      options.push({
-        providerId: p.id,
-        providerName: p.name,
-        modelId: m.id,
-        model: m,
-        baseUrl: p.baseUrl,
-        apiKey: p.apiKey,
-        key: `${p.id}:${m.id}`,
-      });
-    }
-  }
-  options.sort((a, b) => {
-    const aProvider = providers.find((p) => p.id === a.providerId);
-    const bProvider = providers.find((p) => p.id === b.providerId);
-    const aIsDefaultProvider = aProvider?.isDefaultProvider ? 1 : 0;
-    const bIsDefaultProvider = bProvider?.isDefaultProvider ? 1 : 0;
-    if (aIsDefaultProvider !== bIsDefaultProvider) return bIsDefaultProvider - aIsDefaultProvider;
-    const aIsDefault = a.model.isDefault ? 1 : 0;
-    const bIsDefault = b.model.isDefault ? 1 : 0;
-    if (aIsDefault !== bIsDefault) return bIsDefault - aIsDefault;
-    return 0;
-  });
-  return options;
-}
-
-export function getDefaultOptionKey(providers: AiProviderConfig[]): string | null {
-  const defaultProvider = providers.filter((p) => p.enabled).find((p) => p.isDefaultProvider) ?? providers.filter((p) => p.enabled)[0];
-  if (!defaultProvider) return null;
-  const defaultModel = defaultProvider.models.filter((m) => m.enabled).find((m) => m.isDefault) ?? defaultProvider.models.filter((m) => m.enabled)[0];
-  if (!defaultModel) return null;
-  return `${defaultProvider.id}:${defaultModel.id}`;
-}
-
 export function buildMessage(
   role: ChatMessage["role"],
   content: string,
@@ -73,7 +31,7 @@ export function buildMessage(
   attachments?: Array<{ name: string; path: string }>,
 ): ChatMessage {
   return {
-    id: crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    id: newId(),
     role,
     content,
     createdAt: new Date().toISOString(),

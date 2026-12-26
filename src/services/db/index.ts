@@ -25,26 +25,6 @@ export async function toggleFavorite(id: string): Promise<Project> {
   return invoke("toggle_favorite", { id });
 }
 
-export async function updateLastOpened(id: string): Promise<Project> {
-  return invoke("update_last_opened", { id });
-}
-
-export async function batchUpdateProjects(updates: UpdateProjectInput[]): Promise<Project[]> {
-  return invoke("batch_update_projects", { updates });
-}
-
-export async function batchDeleteProjects(ids: string[]): Promise<void> {
-  return invoke("batch_delete_projects", { ids });
-}
-
-export async function importProjects(newProjects: CreateProjectInput[]): Promise<Project[]> {
-  return invoke("import_projects", { newProjects });
-}
-
-export async function reloadProjects(): Promise<Project[]> {
-  return invoke("reload_projects");
-}
-
 export async function setProjectEditor(id: string, editorId: string | null): Promise<Project> {
   return invoke("set_project_editor", { id, editorId });
 }

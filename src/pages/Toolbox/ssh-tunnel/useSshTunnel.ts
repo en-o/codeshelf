@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { usePolling } from "@/hooks/usePolling";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import {
@@ -50,6 +51,10 @@ export function useSshTunnel() {
   const [formExposeLan, setFormExposeLan] = useState(false);
   const [formGroup, setFormGroup] = useState(DEFAULT_SSH_GROUP);
 
+  const hasActiveTunnel = tunnels.some(
+    (t) => t.status === "running" || t.status === "reconnecting",
+  );
+
   useEffect(() => {
     loadAll();
     listSshConfigHosts()
@@ -58,9 +63,8 @@ export function useSshTunnel() {
     listLocalIps()
       .then(setLocalIps)
       .catch((err) => console.warn("读取本机 IP 失败:", err));
-    const interval = setInterval(() => { if (!document.hidden) loadAll(); }, 2000);
-    return () => clearInterval(interval);
   }, []);
+  usePolling(loadAll, 2000, hasActiveTunnel);
 
   // 已有分组（去重，默认分组置顶），供表单下拉与迁移菜单使用
   const groups = useMemo(() => {

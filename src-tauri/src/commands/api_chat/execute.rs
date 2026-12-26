@@ -24,10 +24,30 @@ struct SessionClient {
     client: reqwest::Client,
     /// header 注入模式下，登录后抽取的 token
     token: Option<String>,
+    last_used: std::time::Instant,
 }
+
+const MAX_SESSION_CLIENTS: usize = 32;
+const SESSION_CLIENT_TTL: Duration = Duration::from_secs(3600);
 
 static SESSION_CLIENTS: Lazy<Arc<Mutex<HashMap<String, SessionClient>>>> =
     Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
+
+fn prune_session_clients(map: &mut HashMap<String, SessionClient>) {
+    let now = std::time::Instant::now();
+    map.retain(|_, v| now.duration_since(v.last_used) < SESSION_CLIENT_TTL);
+    while map.len() >= MAX_SESSION_CLIENTS {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, v)| v.last_used)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        } else {
+            break;
+        }
+    }
+}
 
 pub(super) async fn drop_session_client(group_id: &str) {
     let mut guard = SESSION_CLIENTS.lock().await;
@@ -254,16 +274,33 @@ async fn apply_auth(
                 .unwrap_or("__endpoint_override__")
                 .to_string();
 
-            // 获取/创建 SessionClient
+            // 获取/创建 SessionClient（带 1h TTL + 32 上限淘汰）
             let session = {
                 let mut guard = SESSION_CLIENTS.lock().await;
-                if let Some(s) = guard.get(&cache_key) {
-                    s.clone()
+                let now = std::time::Instant::now();
+                if let Some(s) = guard.get_mut(&cache_key) {
+                    if now.duration_since(s.last_used) < SESSION_CLIENT_TTL {
+                        s.last_used = now;
+                        s.clone()
+                    } else {
+                        guard.remove(&cache_key);
+                        prune_session_clients(&mut guard);
+                        let new_client = build_session_base_client()?;
+                        let s = SessionClient {
+                            client: new_client,
+                            token: None,
+                            last_used: now,
+                        };
+                        guard.insert(cache_key.clone(), s.clone());
+                        s
+                    }
                 } else {
+                    prune_session_clients(&mut guard);
                     let new_client = build_session_base_client()?;
                     let s = SessionClient {
                         client: new_client,
                         token: None,
+                        last_used: now,
                     };
                     guard.insert(cache_key.clone(), s.clone());
                     s
@@ -386,6 +423,7 @@ async fn ensure_session_login(
     let updated = SessionClient {
         client: session.client.clone(),
         token,
+        last_used: std::time::Instant::now(),
     };
     {
         let mut guard = SESSION_CLIENTS.lock().await;
@@ -470,15 +508,12 @@ async fn execute_api_endpoint_inner(
     let method = reqwest::Method::from_bytes(endpoint.method.to_uppercase().as_bytes())
         .map_err(|e| crate::error::AppError::from(format!("非法 method: {}", e)))?;
 
-    // 普通 client（非 Session 鉴权用）；超时按接口配置，缺省 30s
+    // 普通 client（非 Session 鉴权用）直接复用共享连接池，按接口配置覆盖单次请求超时
     let req_timeout = endpoint
         .timeout_ms
         .map(|m| Duration::from_millis(m as u64))
         .unwrap_or_else(|| Duration::from_secs(30));
-    let default_client = reqwest::Client::builder()
-        .timeout(req_timeout)
-        .build()
-        .map_err(|e| crate::error::AppError::from(format!("构建 client 失败: {}", e)))?;
+    let default_client = crate::http_client::default().clone();
 
     // 若 path 参数被替换到 URL 里，从 body 里挪掉它们避免重复发送
     if let Some(Value::Object(ref mut m)) = body {
@@ -498,7 +533,9 @@ async fn execute_api_endpoint_inner(
     }
 
     // 基础 builder
-    let mut builder = default_client.request(method.clone(), &final_url);
+    let mut builder = default_client
+        .request(method.clone(), &final_url)
+        .timeout(req_timeout);
 
     // 固定 headers
     for (k, v) in &endpoint.headers {
@@ -531,7 +568,7 @@ async fn execute_api_endpoint_inner(
 
     // Session 鉴权时需要从头用 active_client 重建请求（因为 builder 原来绑定在 default_client）
     let builder = if matches!(auth, ApiAuthConfig::Session { .. }) {
-        let mut b = active_client.request(method, &final_url);
+        let mut b = active_client.request(method, &final_url).timeout(req_timeout);
         for (k, v) in &endpoint.headers {
             b = b.header(k, v);
         }

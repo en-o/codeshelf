@@ -24,7 +24,9 @@ import {
 } from "lucide-react";
 import { Button, showToast } from "@/components/ui";
 import { LoadingSpinner } from "@/components/common";
-import { ToolPanelHeader } from "../index";
+import { ToolPanelHeader } from "../ToolPanelHeader";
+import { usePolling } from "@/hooks/usePolling";
+import { formatBytes as fmtBytes } from "@/utils/format";
 import { ReverseTunnelHelpDialog } from "./ReverseTunnelHelp";
 import { ReverseTunnelExportDialog } from "./ReverseTunnelExportDialog";
 import { TunnelFormDialog } from "./TunnelFormDialog";
@@ -50,13 +52,6 @@ import type {
 function publicUrl(t: ReverseTunnelModel): string {
   const host = (t.domain && t.domain.trim()) || t.sshHost || "your-vps";
   return `http://${host}:${t.remotePort}`;
-}
-
-function fmtBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
 interface ReverseTunnelProps {
@@ -99,14 +94,17 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
     return names.map((name) => ({ name, items: map.get(name)! }));
   }, [tunnels]);
 
+  const hasActiveTunnel = tunnels.some(
+    (t) => t.status === "running" || t.status === "reconnecting",
+  );
+
   useEffect(() => {
     loadAll();
     listReverseSshConfigHosts()
       .then(setSshConfigHosts)
       .catch((err) => console.warn("读取 ~/.ssh/config 失败:", err));
-    const interval = setInterval(() => { if (!document.hidden) loadAll(); }, 2000);
-    return () => clearInterval(interval);
   }, []);
+  usePolling(loadAll, 2000, hasActiveTunnel);
 
   async function loadAll() {
     try {

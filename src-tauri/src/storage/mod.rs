@@ -96,6 +96,34 @@ pub fn parse_json_or_backup<T: serde::de::DeserializeOwned + Default>(
     }
 }
 
+/// 统一读取 JSON 数据文件：不存在返回默认值，解析失败自动改名备份后回默认值（遵守硬约束 1）。
+pub fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+    label: &str,
+) -> crate::error::AppResult<T> {
+    if !path.exists() {
+        return Ok(T::default());
+    }
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| crate::error::AppError::from(format!("读取{}失败: {}", label, e)))?;
+    if content.trim().is_empty() {
+        return Ok(T::default());
+    }
+    Ok(parse_json_or_backup(path, &content))
+}
+
+/// 统一原子保存 JSON 数据文件（tmp + fsync + rename，遵守硬约束 1）。
+pub fn save_json_atomic<T: serde::Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+    label: &str,
+) -> crate::error::AppResult<()> {
+    let content = serde_json::to_string(value)
+        .map_err(|e| crate::error::AppError::from(format!("序列化{}失败: {}", label, e)))?;
+    write_atomic(path, content)
+        .map_err(|e| crate::error::AppError::from(format!("写入{}失败: {}", label, e)))
+}
+
 /// 测试专用：生成**保证唯一**的临时目录名。
 ///
 /// 不能用 `temp_dir().join(format!("prefix-{}", process::id()))` ——

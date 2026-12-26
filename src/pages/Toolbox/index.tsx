@@ -1,11 +1,10 @@
-import { useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect } from "react";
 import {
   Search,
   Activity,
   Download,
   Server,
   Terminal,
-  ChevronLeft,
   Radio,
   Keyboard,
   ClipboardList,
@@ -16,25 +15,29 @@ import {
   Globe,
   Wifi,
 } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useUiStore } from "@/stores/uiStore";
 import { MacWindowControls } from "@/components/layout/MacWindowControls";
+import { ToolPanelHeader } from "./ToolPanelHeader";
 import type { ToolType } from "@/types/toolbox";
 
-// 子页面组件
-import { FileDownloader } from "./FileDownloader";
-import { NetworkDiagnostics } from "./NetworkDiagnostics";
-import { LocalService } from "./LocalService";
-import { SystemMonitor } from "./SystemMonitor";
-import { ClaudeCodeManager } from "./ClaudeCodeManager";
-import NetcatTool from "./netcat";
-import { ShortcutsMemo } from "./ShortcutsMemo";
-import { ClipboardManager } from "./ClipboardManager";
-import { DockerImageTool } from "./DockerImageTool";
-import { SshTunnel } from "./SshTunnel";
-import { ReverseTunnel } from "./ReverseTunnel";
-import { ResumeGenerator } from "./ResumeGenerator";
-import { PairDrop } from "./PairDrop";
+export { ToolPanelHeader };
+
+// 13 个工具箱子页面全部按需懒加载，避免冷启一次性打包/解析 530KB+ 代码（含 qrcode 等重依赖）
+const FileDownloader = lazy(() => import("./FileDownloader").then((m) => ({ default: m.FileDownloader })));
+const NetworkDiagnostics = lazy(() => import("./NetworkDiagnostics").then((m) => ({ default: m.NetworkDiagnostics })));
+const LocalService = lazy(() => import("./LocalService").then((m) => ({ default: m.LocalService })));
+const SystemMonitor = lazy(() => import("./SystemMonitor").then((m) => ({ default: m.SystemMonitor })));
+const ClaudeCodeManager = lazy(() => import("./ClaudeCodeManager").then((m) => ({ default: m.ClaudeCodeManager })));
+const NetcatTool = lazy(() => import("./netcat"));
+const ShortcutsMemo = lazy(() => import("./ShortcutsMemo").then((m) => ({ default: m.ShortcutsMemo })));
+const ClipboardManager = lazy(() => import("./ClipboardManager").then((m) => ({ default: m.ClipboardManager })));
+const DockerImageTool = lazy(() => import("./DockerImageTool").then((m) => ({ default: m.DockerImageTool })));
+const SshTunnel = lazy(() => import("./SshTunnel").then((m) => ({ default: m.SshTunnel })));
+const ReverseTunnel = lazy(() => import("./ReverseTunnel").then((m) => ({ default: m.ReverseTunnel })));
+const ResumeGenerator = lazy(() => import("./ResumeGenerator").then((m) => ({ default: m.ResumeGenerator })));
+const PairDrop = lazy(() => import("./PairDrop").then((m) => ({ default: m.PairDrop })));
 
 const tools = [
   {
@@ -137,14 +140,23 @@ const tools = [
 ];
 
 export function ToolboxPage() {
-  const { sidebarCollapsed, setSidebarCollapsed } = useSettingsStore();
+  const sidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useSettingsStore((s) => s.setSidebarCollapsed);
   const {
     toolboxDockerProjectName,
     toolboxDockerProjectPath,
     toolboxNavigateTarget,
     clearToolboxDockerProject,
     clearToolboxNavigateTarget,
-  } = useUiStore();
+  } = useUiStore(
+    useShallow((s) => ({
+      toolboxDockerProjectName: s.toolboxDockerProjectName,
+      toolboxDockerProjectPath: s.toolboxDockerProjectPath,
+      toolboxNavigateTarget: s.toolboxNavigateTarget,
+      clearToolboxDockerProject: s.clearToolboxDockerProject,
+      clearToolboxNavigateTarget: s.clearToolboxNavigateTarget,
+    }))
+  );
   const [activeTool, setActiveTool] = useState<ToolType | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -211,7 +223,15 @@ export function ToolboxPage() {
     // opaque 背景覆盖所有工具，避免逐个工具漏铺底色。
     return (
       <div className="h-full min-h-0 bg-white dark:bg-gray-900">
-        {renderToolPanel()}
+        <Suspense
+          fallback={
+            <div className="h-full flex items-center justify-center text-sm text-gray-400">
+              加载工具中...
+            </div>
+          }
+        >
+          {renderToolPanel()}
+        </Suspense>
       </div>
     );
   }
@@ -302,62 +322,6 @@ export function ToolboxPage() {
         )}
       </div>
     </div>
-  );
-}
-
-// 通用的工具面板头部组件
-export function ToolPanelHeader({
-  title,
-  icon: Icon,
-  onBack,
-  actions,
-  beta,
-}: {
-  title: string;
-  icon: React.ElementType;
-  onBack: () => void;
-  actions?: React.ReactNode;
-  beta?: boolean;
-}) {
-  const { sidebarCollapsed, setSidebarCollapsed } = useSettingsStore();
-
-  return (
-    <header className="re-header sticky top-0 z-20" data-tauri-drag-region>
-      <span
-        className="toggle"
-        onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-      >
-        ☰
-      </span>
-
-      <div className="flex items-center gap-2 mr-4" data-tauri-drag-region>
-        <button
-          onClick={onBack}
-          className="flex items-center gap-1 text-gray-500 hover:text-blue-600 transition-colors"
-        >
-          <ChevronLeft size={20} />
-        </button>
-        <Icon size={20} className="text-blue-500" />
-        <span className="text-lg font-semibold">
-          {title}
-          {beta && (
-            <sup className="ml-1 text-[10px] font-medium text-orange-500 dark:text-orange-400">
-              Beta
-            </sup>
-          )}
-        </span>
-      </div>
-
-      <div className="flex-1" data-tauri-drag-region />
-
-      {/* 操作按钮 */}
-      <div className="re-actions flex items-center gap-2">
-        {actions}
-
-        {/* 窗口控制 */}
-        <MacWindowControls />
-      </div>
-    </header>
   );
 }
 

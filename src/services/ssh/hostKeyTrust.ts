@@ -1,17 +1,11 @@
 import { commands } from "@/bindings";
 import { confirmDialog } from "@/components/common/useConfirm";
 import { MarkdownContent } from "@/components/common/MarkdownContent";
+import { errMsg as errText } from "@/utils/errMsg";
 import { createElement } from "react";
 
 /** 后端在「主机密钥未记录」时会把这个标记塞进错误串（见 ssh_hostkey.rs）。 */
 const HOSTKEY_MARKER = "HOSTKEY_NOT_TRUSTED";
-
-/** Tauri 的错误是纯字符串，不是 Error 实例。 */
-function errText(e: unknown): string {
-  if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
-  return String(e);
-}
 
 /** 把 SSH 协商算法映射到 OpenSSH 服务端默认的主机公钥文件名。 */
 function hostKeyFileName(algorithm: string): string {

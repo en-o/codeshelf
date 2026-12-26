@@ -1,14 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import type { AppSettings, McpGatewayKey, McpGatewayStatus } from "./types";
-
-/** Tauri invoke 的后端错误是纯字符串，不是 Error 实例；两种都兜住，别把具体原因吞成泛化文案。 */
-function errMsg(e: unknown, fallback: string): string {
-  if (typeof e === "string" && e) return e;
-  if (e instanceof Error) return e.message;
-  return fallback;
-}
 
 /**
  * 封装 MCP Gateway 在前端这一侧的所有状态与命令调用。
@@ -34,7 +28,7 @@ export function useMcpGateway() {
       const next = await invoke<McpGatewayStatus>("mcp_gateway_status");
       setStatus(next);
     } catch (e) {
-      showToast("error", e instanceof Error ? e.message : "读取 MCP 网关状态失败");
+      showToast("error", errMsg(e, "读取 MCP 网关状态失败"));
     }
   }, []);
 

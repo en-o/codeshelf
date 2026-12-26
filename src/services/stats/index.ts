@@ -90,23 +90,8 @@ export async function markProjectDirty(projectPath: string): Promise<void> {
 }
 
 /**
- * Mark all projects as dirty
- * Use when major changes occur
- */
-export async function markAllProjectsDirty(projects: ProjectInfo[]): Promise<void> {
-  await invoke("mark_all_projects_dirty", { projects });
-}
-
-/**
  * Check if there are any dirty projects that need refresh
  */
 export async function hasDirtyStats(): Promise<boolean> {
   return await invoke("has_dirty_stats");
-}
-
-/**
- * Clean up stats cache for deleted projects
- */
-export async function cleanupStatsCache(currentProjectPaths: string[]): Promise<void> {
-  await invoke("cleanup_stats_cache", { currentProjectPaths });
 }

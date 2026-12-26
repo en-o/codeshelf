@@ -9,7 +9,7 @@ interface InternalUsageCardProps {
 /**
  * 显示当前项目内"AI 功能"对 MCP gateway 的使用情况：
  * - 助手 Chat / ApiChat：会话开启时通过 mcpClient 调工具
- * - 简历：使用 chat_complete，不依赖工具
+ * - 简历：通过独立 Node 简历 Agent 生成，不依赖 MCP 工具
  * 这里只做静态枚举 + 当前可用工具数；准确"在线调用计数"留待后续做请求日志后再补。
  */
 export function InternalUsageCard({ running }: InternalUsageCardProps) {
@@ -46,7 +46,7 @@ export function InternalUsageCard({ running }: InternalUsageCardProps) {
   const features: Array<{ name: string; usesTools: boolean; note: string }> = [
     { name: "助手 Chat", usesTools: true, note: "会话工具菜单中可勾选启用，调用接口工具" },
     { name: "ApiChat 接口", usesTools: true, note: "自动通过 gateway 调已选端点" },
-    { name: "简历生成", usesTools: false, note: "仅调用 chat_complete，不需要工具" },
+    { name: "简历生成", usesTools: false, note: "通过独立简历 Agent 生成，不需要 MCP 工具" },
   ];
 
   return (

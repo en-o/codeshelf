@@ -3,7 +3,6 @@
 // SQLite 迁移每次启动会自动备份 data_dir 到 ../backup_<ISO8601>/。
 // 这里暴露给前端：
 //   - get_startup_status:  启动是否失败、失败原因、数据目录位置（前端据此整屏阻断）
-//   - list_data_backups:   列出所有可用备份的时间戳
 //   - restore_from_backup: 标记下次启动时从指定备份恢复（写 flag 文件 + 提示重启）
 //
 // 恢复本身是"先 staging 校验、再原子切换"，实现见 storage::migrations。
@@ -46,13 +45,6 @@ pub async fn get_startup_status() -> AppResult<StartupStatus> {
         logs_dir,
         backups,
     })
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn list_data_backups() -> AppResult<Vec<String>> {
-    let config = get_storage_config()?;
-    list_backup_timestamps(&config.data_dir)
 }
 
 #[tauri::command]

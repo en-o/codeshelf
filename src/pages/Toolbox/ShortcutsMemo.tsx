@@ -16,7 +16,7 @@ import {
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile, readTextFile } from "@tauri-apps/plugin-fs";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ToolPanelHeader } from "./index";
+import { ToolPanelHeader } from "./ToolPanelHeader";
 import { Button } from "@/components/ui";
 import {
   getShortcuts,

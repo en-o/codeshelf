@@ -1,5 +1,6 @@
-import { useState, useRef, useEffect } from "react";
+import { useCallback, useState, useRef, useEffect } from "react";
 import { Filter, Star, GitCommit, X, Check, Tag } from "lucide-react";
+import { useClickOutside } from "@/hooks/useClickOutside";
 
 interface FilterPopoverProps {
   onlyStarred: boolean;
@@ -25,18 +26,8 @@ export function FilterPopover({
 
   const activeFiltersCount = [onlyStarred, onlyModified].filter(Boolean).length + selectedLabels.length;
 
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    }
-
-    if (isOpen) {
-      document.addEventListener("mousedown", handleClickOutside);
-      return () => document.removeEventListener("mousedown", handleClickOutside);
-    }
-  }, [isOpen]);
+  const closePopover = useCallback(() => setIsOpen(false), []);
+  useClickOutside(popoverRef, closePopover, isOpen);
 
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
