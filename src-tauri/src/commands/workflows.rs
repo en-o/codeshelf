@@ -269,7 +269,7 @@ async fn run_node_llm(cfg: &Value, outputs: &HashMap<String, String>) -> AppResu
         .unwrap_or("")
         .to_string();
     let rendered = render_template(&prompt, outputs);
-    super::chat::complete_with_provider(&provider_id, &model_id, &rendered).await
+    super::chat::complete_with_provider(provider_id, model_id, &rendered).await
 }
 
 /// 截取响应正文用于回显/报错

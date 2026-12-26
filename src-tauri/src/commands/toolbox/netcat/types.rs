@@ -340,6 +340,14 @@ impl SessionState {
     }
 }
 
+/// 全局会话管理器
+pub type SessionManager = Arc<RwLock<HashMap<String, Arc<RwLock<SessionState>>>>>;
+
+/// 创建新的会话管理器
+pub fn create_session_manager() -> SessionManager {
+    Arc::new(RwLock::new(HashMap::new()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,12 +419,4 @@ mod tests {
         assert!(state.clients.len() <= MAX_UDP_CLIENTS);
         assert!(!state.clients.contains_key("udp-0"));
     }
-}
-
-/// 全局会话管理器
-pub type SessionManager = Arc<RwLock<HashMap<String, Arc<RwLock<SessionState>>>>>;
-
-/// 创建新的会话管理器
-pub fn create_session_manager() -> SessionManager {
-    Arc::new(RwLock::new(HashMap::new()))
 }

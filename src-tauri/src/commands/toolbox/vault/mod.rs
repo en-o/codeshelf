@@ -102,9 +102,7 @@ fn active_global_key(auto_lock_secs: u64) -> Option<crypto::VaultKey> {
 
 fn remaining_unlock_secs(auto_lock_secs: u64) -> Option<u64> {
     let mut sess = VAULT_SESSION.lock().ok()?;
-    if sess.key.is_none() {
-        return None;
-    }
+    sess.key.as_ref()?;
     let last = sess.last_activity?;
     if auto_lock_secs == 0 {
         return Some(0);
