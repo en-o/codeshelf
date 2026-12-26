@@ -28,6 +28,70 @@ const MAX_CLIPBOARD_BYTES: usize = 2 * 1024 * 1024;
 // 上次剪贴板内容哈希，用于检测变化（监控线程跨循环复用）
 static LAST_CLIP_HASH: Lazy<Mutex<i64>> = Lazy::new(|| Mutex::new(0));
 
+// 敏感内容短期忽略槽：密码本复制密文时注册其哈希，剪贴板监控线程跳过落盘，防止密码泄漏到剪贴板历史。
+static SUPPRESSED_CLIP: Lazy<Mutex<Option<(i64, std::time::Instant)>>> =
+    Lazy::new(|| Mutex::new(None));
+
+/// 将敏感文本写入系统剪贴板，同时阻止 CodeShelf 剪贴板历史捕获该内容；
+/// 若 `auto_clear_secs > 0`，到期后仅当剪贴板仍是该敏感内容时自动清空。
+pub(crate) async fn write_sensitive_to_clipboard(
+    content: String,
+    auto_clear_secs: u64,
+) -> AppResult<()> {
+    let hash = compute_content_hash_i64(&content);
+    if let Ok(mut last) = LAST_CLIP_HASH.lock() {
+        *last = hash;
+    }
+    if let Ok(mut sup) = SUPPRESSED_CLIP.lock() {
+        *sup = Some((hash, std::time::Instant::now()));
+    }
+
+    let text_for_write = content;
+    tokio::task::spawn_blocking(move || {
+        let mut clipboard = arboard::Clipboard::new()
+            .map_err(|e| crate::error::AppError::from(format!("初始化剪贴板失败: {}", e)))?;
+        clipboard
+            .set_text(text_for_write)
+            .map_err(|e| crate::error::AppError::from(format!("写入剪贴板失败: {}", e)))?;
+        Ok::<(), crate::error::AppError>(())
+    })
+    .await
+    .map_err(|e| crate::error::AppError::from(format!("剪贴板任务失败: {}", e)))??;
+
+    if auto_clear_secs > 0 {
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(auto_clear_secs)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    if let Ok(current) = cb.get_text() {
+                        if compute_content_hash_i64(&current) == hash {
+                            let _ = cb.set_text(String::new());
+                        }
+                    }
+                }
+            })
+            .await;
+        });
+    }
+
+    Ok(())
+}
+
+fn is_suppressed_hash(hash: i64) -> bool {
+    if let Ok(mut sup) = SUPPRESSED_CLIP.lock() {
+        if let Some((sup_hash, at)) = *sup {
+            if at.elapsed() > std::time::Duration::from_secs(90) {
+                *sup = None;
+                return false;
+            }
+            if sup_hash == hash {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 // ============== 工具函数 ==============
 
 fn generate_preview(content: &str) -> String {
@@ -415,23 +479,29 @@ pub fn start_clipboard_monitor(app_handle: AppHandle) {
             if let Some(text) = clip_text {
                 if !text.trim().is_empty() {
                     let hash = compute_content_hash_i64(&text);
-                    let is_new = {
-                        match LAST_CLIP_HASH.lock() {
-                            Ok(mut last) => {
-                                if *last == hash {
-                                    false
-                                } else {
-                                    *last = hash;
-                                    true
-                                }
-                            }
-                            // 锁中毒不要让监控崩溃 —— 跳过这一轮
-                            Err(_) => false,
+                    if is_suppressed_hash(hash) {
+                        if let Ok(mut last) = LAST_CLIP_HASH.lock() {
+                            *last = hash;
                         }
-                    };
+                    } else {
+                        let is_new = {
+                            match LAST_CLIP_HASH.lock() {
+                                Ok(mut last) => {
+                                    if *last == hash {
+                                        false
+                                    } else {
+                                        *last = hash;
+                                        true
+                                    }
+                                }
+                                // 锁中毒不要让监控崩溃 —— 跳过这一轮
+                                Err(_) => false,
+                            }
+                        };
 
-                    if is_new && upsert_entry(text).await.is_ok() {
-                        let _ = app_handle.emit("clipboard-changed", ());
+                        if is_new && upsert_entry(text).await.is_ok() {
+                            let _ = app_handle.emit("clipboard-changed", ());
+                        }
                     }
                 }
             }

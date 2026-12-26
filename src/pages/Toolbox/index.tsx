@@ -14,6 +14,7 @@ import {
   Send,
   Globe,
   Wifi,
+  Shield,
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -38,6 +39,7 @@ const SshTunnel = lazy(() => import("./SshTunnel").then((m) => ({ default: m.Ssh
 const ReverseTunnel = lazy(() => import("./ReverseTunnel").then((m) => ({ default: m.ReverseTunnel })));
 const ResumeGenerator = lazy(() => import("./ResumeGenerator").then((m) => ({ default: m.ResumeGenerator })));
 const PairDrop = lazy(() => import("./PairDrop").then((m) => ({ default: m.PairDrop })));
+const VaultTool = lazy(() => import("./Vault").then((m) => ({ default: m.VaultTool })));
 
 const tools = [
   {
@@ -137,6 +139,13 @@ const tools = [
     color: "bg-pink-500",
     beta: true,
   },
+  {
+    id: "vault" as ToolType,
+    name: "导航与密码本",
+    description: "本地管理常用链接、访问账密与隐私备注，支持全局主密码与单条独立二次密码加密",
+    icon: Shield,
+    color: "bg-indigo-600",
+  },
 ];
 
 export function ToolboxPage() {
@@ -211,6 +220,8 @@ export function ToolboxPage() {
         return <PairDrop onBack={() => setActiveTool(null)} />;
       case "netdiag":
         return <NetworkDiagnostics onBack={() => setActiveTool(null)} />;
+      case "vault":
+        return <VaultTool onBack={() => setActiveTool(null)} />;
       default:
         return null;
     }

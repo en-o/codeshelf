@@ -920,7 +920,9 @@ checksum = "3f88a43d011fc4a6876cb7344703e297c71dda42494fee094d5f7c76bf13f746"
 name = "codeshelf"
 version = "0.1.49"
 dependencies = [
+ "aes-gcm 0.10.3",
  "arboard",
+ "argon2",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -966,6 +968,7 @@ dependencies = [
  "url",
  "urlencoding",
  "windows 0.61.3",
+ "zeroize",
 ]
 
 [[package]]
@@ -1239,6 +1242,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array 0.14.7",
+ "rand_core 0.6.4",
  "typenum",
 ]
 

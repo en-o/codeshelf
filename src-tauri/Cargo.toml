@@ -68,6 +68,10 @@ base64 = "0.22"
 getrandom = "0.2"
 # 本地服务的访问密码用它加盐哈希（russh 已经间接带着，不多下一个 crate）
 sha2 = "0.10"
+# 本地导航与密码本（Vault）本地加密：三者均已在 Cargo.lock 依赖树中，零新增 C/OpenSSL 依赖
+argon2 = "0.5"
+aes-gcm = "0.10"
+zeroize = "1.8"
 arboard = "3"
 # 简历 docx 导出
 docx-rs = "0.4"

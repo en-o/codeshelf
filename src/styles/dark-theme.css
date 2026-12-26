@@ -4,12 +4,26 @@
 
 .dark {
   color-scheme: dark;
+  --color-background: #0f172a;
+  --color-foreground: #e2e8f0;
+  --color-muted-foreground: #94a3b8;
+  --color-border: #334155;
+  --color-accent: #1e293b;
 }
 
-/* 基础背景和文字 */
+/* 保持 body 透明以保留窗口圆角，仅由 .app-shell 负责暗色实底 */
 .dark body {
+  background: transparent;
+  color: #e2e8f0;
+}
+
+.dark .app-shell {
   background-color: #0f172a;
   color: #e2e8f0;
+}
+
+.dark .app-shell-border {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
 
 /* 滚动条 */

@@ -1,0 +1,902 @@
+import { useEffect, useMemo, useState } from "react";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
+import {
+  Copy,
+  ExternalLink,
+  Eye,
+  FileDown,
+  FileUp,
+  Globe,
+  KeyRound,
+  Lock,
+  LockOpen,
+  Pencil,
+  Plus,
+  Search,
+  Settings,
+  Shield,
+  ShieldCheck,
+  Star,
+  Trash2,
+} from "lucide-react";
+import { Button, showToast } from "@/components/ui";
+import { LoadingSpinner } from "@/components/common";
+import { confirmDialog } from "@/components/common/useConfirm";
+import { openUrl } from "@/services/db";
+import { errMsg } from "@/utils/errMsg";
+import { DEFAULT_SSH_GROUP } from "@/types/toolbox";
+import { ToolPanelHeader } from "../ToolPanelHeader";
+import {
+  buildOrderedTunnelGroups,
+  ItemReorderControls,
+  moveArrayItem,
+  TunnelGroupHeader,
+  TunnelGroupsToolbar,
+} from "../shared/tunnelGrouping";
+import {
+  vaultCopySecret,
+  vaultDeleteEntry,
+  vaultExportBookmarks,
+  vaultExportEncrypted,
+  vaultGetGroupOrder,
+  vaultGetStatus,
+  vaultImportBookmarks,
+  vaultListEntries,
+  vaultLock,
+  vaultReorderEntries,
+  vaultReorderGroups,
+  vaultRevealSecret,
+  vaultSaveEntry,
+  vaultToggleFavorite,
+  type VaultEntryInput,
+  type VaultEntrySummary,
+  type VaultSecretPayload,
+  type VaultStatus,
+} from "@/services/toolbox/vault";
+import { CustomPasswordPrompt, MasterPasswordModal } from "./VaultAuthModals";
+import { VaultEntryDialog } from "./VaultEntryDialog";
+import { VaultSecretModal } from "./VaultSecretModal";
+
+interface VaultToolProps {
+  onBack: () => void;
+}
+
+type FilterTab = "all" | "bookmark" | "secret" | "favorite";
+
+export function VaultTool({ onBack }: VaultToolProps) {
+  const [status, setStatus] = useState<VaultStatus>({
+    hasMasterPassword: false,
+    unlocked: false,
+    autoLockSecs: 300,
+    clipboardClearSecs: 30,
+  });
+  const [entries, setEntries] = useState<VaultEntrySummary[]>([]);
+  const [groupOrder, setGroupOrder] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [tab, setTab] = useState<FilterTab>("all");
+  const [search, setSearch] = useState("");
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  const [draggingGroup, setDraggingGroup] = useState<string | null>(null);
+  const [dragOverGroup, setDragOverGroup] = useState<string | null>(null);
+  const [draggingItem, setDraggingItem] = useState<{ group: string; id: string } | null>(null);
+  const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
+
+  const [authModal, setAuthModal] = useState<"setup" | "unlock" | "settings" | null>(null);
+  const [pendingAfterUnlock, setPendingAfterUnlock] = useState<(() => void) | null>(null);
+  const [customPrompt, setCustomPrompt] = useState<{
+    entry: VaultEntrySummary;
+    action: "reveal" | "copy-password" | "copy-username" | "edit";
+  } | null>(null);
+
+  const [editingEntry, setEditingEntry] = useState<{
+    entry: VaultEntrySummary | null;
+    secret?: VaultSecretPayload | null;
+    oldCustomPassword?: string;
+  } | null>(null);
+
+  const [revealed, setRevealed] = useState<{
+    entry: VaultEntrySummary;
+    secret: VaultSecretPayload;
+    customPassword?: string;
+  } | null>(null);
+
+  const [showExportMenu, setShowExportMenu] = useState(false);
+
+  async function refreshAll() {
+    try {
+      const [st, list, order] = await Promise.all([
+        vaultGetStatus(),
+        vaultListEntries(),
+        vaultGetGroupOrder(),
+      ]);
+      setStatus(st);
+      setEntries(list);
+      setGroupOrder(order);
+    } catch (err) {
+      showToast("error", "加载本地导航与密码本失败", errMsg(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    refreshAll();
+    return () => {
+      // 离开页面时立即清空前端明文状态
+      setRevealed(null);
+      setEditingEntry(null);
+    };
+  }, []);
+
+  // 已解锁时每 15 秒同步一次后端自动上锁状态，避免后端到期后页面仍留明文
+  useEffect(() => {
+    if (!status.unlocked || status.autoLockSecs === 0) return;
+    const timer = setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const st = await vaultGetStatus();
+        setStatus(st);
+        if (!st.unlocked) {
+          setRevealed(null);
+          showToast("info", "密码本已自动锁定");
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [status.unlocked, status.autoLockSecs]);
+
+  const groups = useMemo(() => {
+    const set = new Set<string>([DEFAULT_SSH_GROUP]);
+    for (const e of entries) set.add(e.group || DEFAULT_SSH_GROUP);
+    return Array.from(set);
+  }, [entries]);
+
+  const filteredEntries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return entries.filter((e) => {
+      if (tab === "bookmark" && e.kind !== "bookmark") return false;
+      if (tab === "secret" && e.kind !== "secret" && !e.hasSecret) return false;
+      if (tab === "favorite" && !e.isFavorite) return false;
+      if (!q) return true;
+      return (
+        e.title.toLowerCase().includes(q) ||
+        (e.url?.toLowerCase().includes(q) ?? false) ||
+        e.group.toLowerCase().includes(q) ||
+        (e.note?.toLowerCase().includes(q) ?? false) ||
+        e.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [entries, tab, search]);
+
+  const grouped = useMemo(() => {
+    const adapt = filteredEntries.map((e) => ({ ...e, status: "stopped" }));
+    return buildOrderedTunnelGroups(adapt, groupOrder);
+  }, [filteredEntries, groupOrder]);
+
+  const groupNames = useMemo(() => grouped.map((g) => g.name), [grouped]);
+  const isSearching = search.trim().length > 0;
+  const allExpanded =
+    groupNames.length > 0 && groupNames.every((name) => expandedGroups.has(name));
+
+  // 初次加载有数据且只有一个分组时自动展开该组；多分组时默认收起保持整洁
+  useEffect(() => {
+    if (!loading && groupNames.length === 1 && expandedGroups.size === 0) {
+      setExpandedGroups(new Set(groupNames));
+    }
+  }, [loading, groupNames.length]);
+
+  function toggleGroup(name: string) {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
+
+  async function handleLock() {
+    try {
+      const st = await vaultLock();
+      setStatus(st);
+      setRevealed(null);
+      showToast("info", "密码本已锁定");
+    } catch (err) {
+      showToast("error", "锁定失败", errMsg(err));
+    }
+  }
+
+  function ensureGlobalUnlocked(onReady: () => void) {
+    if (status.unlocked) {
+      onReady();
+      return;
+    }
+    setPendingAfterUnlock(() => onReady);
+    setAuthModal(status.hasMasterPassword ? "unlock" : "setup");
+  }
+
+  async function handleReveal(entry: VaultEntrySummary) {
+    if (!entry.hasSecret) return;
+    if (entry.lockMode === "custom") {
+      setCustomPrompt({ entry, action: "reveal" });
+      return;
+    }
+    ensureGlobalUnlocked(async () => {
+      try {
+        const secret = await vaultRevealSecret(entry.id);
+        setRevealed({ entry, secret });
+        setStatus(await vaultGetStatus());
+      } catch (err) {
+        showToast("error", "解密失败", errMsg(err));
+      }
+    });
+  }
+
+  async function handleQuickCopy(
+    entry: VaultEntrySummary,
+    field: "username" | "password",
+  ) {
+    if (!entry.hasSecret) return;
+    if (entry.lockMode === "custom") {
+      setCustomPrompt({
+        entry,
+        action: field === "password" ? "copy-password" : "copy-username",
+      });
+      return;
+    }
+    ensureGlobalUnlocked(async () => {
+      try {
+        const clearSecs = await vaultCopySecret(entry.id, field);
+        const label = field === "password" ? "密码" : "账号";
+        showToast(
+          "success",
+          `已安全复制${label}`,
+          clearSecs > 0
+            ? `已跳过剪贴板历史，${clearSecs} 秒后自动清空`
+            : "已跳过剪贴板历史",
+        );
+        setStatus(await vaultGetStatus());
+      } catch (err) {
+        showToast("error", "复制失败", errMsg(err));
+      }
+    });
+  }
+
+  async function handleEditEntry(entry: VaultEntrySummary) {
+    if (!entry.hasSecret) {
+      setEditingEntry({ entry, secret: null });
+      return;
+    }
+    if (entry.lockMode === "global" && status.unlocked) {
+      try {
+        const secret = await vaultRevealSecret(entry.id);
+        setEditingEntry({ entry, secret });
+        return;
+      } catch {
+        // 若恰好过期，则退回到仅改公开字段模式
+      }
+    }
+    setEditingEntry({ entry, secret: null });
+  }
+
+  async function handleCustomPasswordSubmit(pw: string) {
+    if (!customPrompt) return;
+    const { entry, action } = customPrompt;
+    try {
+      if (action === "reveal") {
+        const secret = await vaultRevealSecret(entry.id, pw);
+        setCustomPrompt(null);
+        setRevealed({ entry, secret, customPassword: pw });
+      } else if (action === "edit") {
+        const secret = await vaultRevealSecret(entry.id, pw);
+        setCustomPrompt(null);
+        setEditingEntry({ entry, secret, oldCustomPassword: pw });
+      } else {
+        const field = action === "copy-password" ? "password" : "username";
+        const clearSecs = await vaultCopySecret(entry.id, field, pw);
+        setCustomPrompt(null);
+        showToast(
+          "success",
+          field === "password" ? "已安全复制密码" : "已安全复制账号",
+          clearSecs > 0 ? `已跳过剪贴板历史，${clearSecs} 秒后自动清空` : "已跳过剪贴板历史",
+        );
+      }
+    } catch (err) {
+      showToast("error", "独立密码校验失败", errMsg(err));
+    }
+  }
+
+  async function handleSaveEntry(input: VaultEntryInput) {
+    try {
+      const saved = await vaultSaveEntry(input);
+      setEditingEntry(null);
+      setRevealed(null);
+      await refreshAll();
+      setExpandedGroups((prev) => new Set(prev).add(saved.group || DEFAULT_SSH_GROUP));
+      showToast("success", input.id ? "条目已更新" : "条目已创建");
+    } catch (err) {
+      showToast("error", "保存失败", errMsg(err));
+      throw err;
+    }
+  }
+
+  async function handleDelete(entry: VaultEntrySummary) {
+    const ok = await confirmDialog({
+      title: `删除「${entry.title}」？`,
+      description: entry.hasSecret
+        ? "此条目包含加密账密/隐私备注，删除后不可恢复。"
+        : "确定删除这条本地导航记录吗？",
+      variant: "danger",
+      confirmLabel: "删除",
+    });
+    if (!ok) return;
+    try {
+      await vaultDeleteEntry(entry.id);
+      if (revealed?.entry.id === entry.id) setRevealed(null);
+      await refreshAll();
+      showToast("success", "已删除");
+    } catch (err) {
+      showToast("error", "删除失败", errMsg(err));
+    }
+  }
+
+  async function handleToggleFavorite(entry: VaultEntrySummary) {
+    try {
+      const updated = await vaultToggleFavorite(entry.id);
+      setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
+    } catch (err) {
+      showToast("error", "更新收藏失败", errMsg(err));
+    }
+  }
+
+  async function handleOpenUrl(url: string) {
+    try {
+      await openUrl(url);
+    } catch (err) {
+      showToast("error", "打开链接失败", errMsg(err));
+    }
+  }
+
+  async function handleReorderGroups(nextOrder: string[]) {
+    const prev = groupOrder;
+    setGroupOrder(nextOrder);
+    try {
+      const saved = await vaultReorderGroups(nextOrder);
+      setGroupOrder(saved);
+    } catch (err) {
+      setGroupOrder(prev);
+      showToast("error", "保存分组顺序失败", errMsg(err));
+    }
+  }
+
+  async function handleReorderItems(group: string, orderedIds: string[]) {
+    const prev = entries;
+    const rank = new Map(orderedIds.map((id, i) => [id, i]));
+    setEntries((list) =>
+      list.map((e) => {
+        if ((e.group || DEFAULT_SSH_GROUP) !== group) return e;
+        const idx = rank.get(e.id);
+        return idx !== undefined ? { ...e, sortOrder: idx } : e;
+      }),
+    );
+    try {
+      await vaultReorderEntries(group, orderedIds);
+    } catch (err) {
+      setEntries(prev);
+      showToast("error", "保存排序失败", errMsg(err));
+    }
+  }
+
+  async function handleExport(mode: "bookmarks" | "encrypted") {
+    setShowExportMenu(false);
+    try {
+      const content =
+        mode === "bookmarks"
+          ? await vaultExportBookmarks()
+          : await vaultExportEncrypted();
+      const filePath = await saveDialog({
+        title: mode === "bookmarks" ? "导出公开导航（不含密码）" : "导出全量加密备份",
+        defaultPath:
+          mode === "bookmarks"
+            ? "codeshelf-bookmarks.json"
+            : "codeshelf-vault-encrypted-backup.json",
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (!filePath) return;
+      await writeTextFile(filePath, content);
+      showToast(
+        "success",
+        mode === "bookmarks" ? "已导出公开导航" : "已导出全量加密备份",
+      );
+    } catch (err) {
+      showToast("error", "导出失败", errMsg(err));
+    }
+  }
+
+  async function handleImportBookmarks() {
+    setShowExportMenu(false);
+    try {
+      const filePath = await openDialog({
+        title: "导入导航 JSON",
+        multiple: false,
+        filters: [{ name: "JSON", extensions: ["json"] }],
+      });
+      if (!filePath || typeof filePath !== "string") return;
+      const content = await readTextFile(filePath);
+      const count = await vaultImportBookmarks(content);
+      await refreshAll();
+      showToast("success", `成功导入 ${count} 条导航`);
+    } catch (err) {
+      showToast("error", "导入失败", errMsg(err));
+    }
+  }
+
+  return (
+    <div className="flex flex-col min-h-full">
+      <ToolPanelHeader
+        title="本地导航与密码本"
+        icon={Shield}
+        onBack={onBack}
+        actions={
+          <div className="flex items-center gap-2">
+            {/* 锁定状态胶囊 */}
+            {status.hasMasterPassword ? (
+              status.unlocked ? (
+                <Button onClick={handleLock} variant="secondary" size="sm" title="立即清空内存密钥并锁定">
+                  <LockOpen size={15} className="mr-1.5 text-emerald-500" />
+                  已解锁 · 锁定
+                </Button>
+              ) : (
+                <Button onClick={() => setAuthModal("unlock")} variant="secondary" size="sm">
+                  <Lock size={15} className="mr-1.5 text-amber-500" />
+                  解锁主密码
+                </Button>
+              )
+            ) : (
+              <Button onClick={() => setAuthModal("setup")} variant="secondary" size="sm">
+                <ShieldCheck size={15} className="mr-1.5 text-blue-500" />
+                设置主密码
+              </Button>
+            )}
+
+            <Button
+              onClick={() => setAuthModal("settings")}
+              variant="secondary"
+              size="sm"
+              title="安全设置与修改主密码"
+            >
+              <Settings size={15} />
+            </Button>
+
+            <div className="relative">
+              <Button
+                onClick={() => setShowExportMenu((v) => !v)}
+                variant="secondary"
+                size="sm"
+              >
+                <FileDown size={15} className="mr-1" />
+                导入/导出
+              </Button>
+              {showExportMenu && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setShowExportMenu(false)} />
+                  <div className="absolute right-0 top-full mt-1 z-40 w-48 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg py-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => handleExport("bookmarks")}
+                      className="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2 text-gray-700 dark:text-gray-200"
+                    >
+                      <FileDown size={13} /> 仅导出公开导航
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExport("encrypted")}
+                      className="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2 text-gray-700 dark:text-gray-200"
+                    >
+                      <Shield size={13} /> 导出全量加密备份
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleImportBookmarks}
+                      className="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2 text-gray-700 dark:text-gray-200 border-t border-gray-100 dark:border-gray-700"
+                    >
+                      <FileUp size={13} /> 导入公开导航 JSON
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <Button
+              onClick={() => setEditingEntry({ entry: null })}
+              variant="primary"
+              size="sm"
+            >
+              <Plus size={15} className="mr-1" />
+              新建条目
+            </Button>
+          </div>
+        }
+      />
+
+      <div className="flex-1 p-6">
+        <div className="max-w-5xl mx-auto space-y-4">
+          {/* 视图切换 + 搜索 */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-1 text-xs">
+              {(
+                [
+                  { id: "all", label: "全部" },
+                  { id: "bookmark", label: "本地导航" },
+                  { id: "secret", label: "密码本" },
+                  { id: "favorite", label: "收藏" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                    tab === item.id
+                      ? "bg-blue-500 text-white"
+                      : "text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search
+                size={14}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+              />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="搜索标题 / URL / 分组 / 标签 / 普通备注…"
+                className="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 pl-8 pr-3 py-1.5 text-sm"
+              />
+            </div>
+          </div>
+
+          {loading ? (
+            <LoadingSpinner size={32} label="加载中..." className="py-20" />
+          ) : grouped.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-20 text-gray-400">
+              <Shield size={48} className="mb-4 opacity-40" />
+              <p className="text-base font-medium text-gray-700 dark:text-gray-300 mb-1">
+                {entries.length === 0 ? "暂无本地导航或密码记录" : "没有匹配的条目"}
+              </p>
+              <p className="text-xs mb-4 text-center max-w-md">
+                支持集中管理内部网址、访问账密与隐私备注（如支付密码），所有敏感字段在本地经 Argon2id + AES-256-GCM 加密存储
+              </p>
+              {entries.length === 0 && (
+                <Button onClick={() => setEditingEntry({ entry: null })} variant="primary" size="sm">
+                  <Plus size={15} className="mr-1" /> 新建第一条记录
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {!isSearching && (
+                <TunnelGroupsToolbar
+                  groupCount={grouped.length}
+                  allExpanded={allExpanded}
+                  onExpandAll={() => setExpandedGroups(new Set(groupNames))}
+                  onCollapseAll={() => setExpandedGroups(new Set())}
+                />
+              )}
+
+              {grouped.map((grp, groupIndex) => {
+                const isExpanded = isSearching || expandedGroups.has(grp.name);
+                return (
+                  <div key={grp.name} className="space-y-3">
+                    <TunnelGroupHeader
+                      name={grp.name}
+                      count={grp.items.length}
+                      activeCount={0}
+                      expanded={isExpanded}
+                      index={groupIndex}
+                      total={isSearching ? 1 : grouped.length}
+                      isDragOver={
+                        draggingGroup !== null &&
+                        draggingGroup !== grp.name &&
+                        dragOverGroup === grp.name
+                      }
+                      onToggle={() => toggleGroup(grp.name)}
+                      onMoveUp={() =>
+                        handleReorderGroups(moveArrayItem(groupNames, groupIndex, groupIndex - 1))
+                      }
+                      onMoveDown={() =>
+                        handleReorderGroups(moveArrayItem(groupNames, groupIndex, groupIndex + 1))
+                      }
+                      onDragStart={() => setDraggingGroup(grp.name)}
+                      onDragOver={(e) => {
+                        if (draggingGroup && draggingGroup !== grp.name) {
+                          e.preventDefault();
+                          if (dragOverGroup !== grp.name) setDragOverGroup(grp.name);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverGroup === grp.name) setDragOverGroup(null);
+                      }}
+                      onDrop={(e) => {
+                        if (!draggingGroup || draggingGroup === grp.name) return;
+                        e.preventDefault();
+                        const fromIdx = groupNames.indexOf(draggingGroup);
+                        if (fromIdx >= 0 && fromIdx !== groupIndex) {
+                          handleReorderGroups(moveArrayItem(groupNames, fromIdx, groupIndex));
+                        }
+                        setDraggingGroup(null);
+                        setDragOverGroup(null);
+                      }}
+                      onDragEnd={() => {
+                        setDraggingGroup(null);
+                        setDragOverGroup(null);
+                      }}
+                    />
+
+                    {isExpanded && (
+                      <div className="space-y-2.5 pl-2">
+                        {grp.items.map((item, idx) => {
+                          const canReorder = !isSearching && tab === "all" && grp.items.length > 1;
+                          const isItemDragOver =
+                            draggingItem?.group === grp.name &&
+                            draggingItem.id !== item.id &&
+                            dragOverItemId === item.id;
+                          const moveMember = (from: number, to: number) =>
+                            handleReorderItems(
+                              grp.name,
+                              moveArrayItem(
+                                grp.items.map((x) => x.id),
+                                from,
+                                to,
+                              ),
+                            );
+
+                          return (
+                            <div
+                              key={item.id}
+                              draggable={canReorder}
+                              onDragStart={(e) => {
+                                if (!canReorder) return;
+                                e.stopPropagation();
+                                setDraggingItem({ group: grp.name, id: item.id });
+                              }}
+                              onDragOver={(e) => {
+                                if (canReorder && draggingItem?.group === grp.name) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  if (dragOverItemId !== item.id) setDragOverItemId(item.id);
+                                }
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverItemId === item.id) setDragOverItemId(null);
+                              }}
+                              onDrop={(e) => {
+                                if (!canReorder || draggingItem?.group !== grp.name) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                const fromIdx = grp.items.findIndex(
+                                  (x) => x.id === draggingItem.id,
+                                );
+                                if (fromIdx >= 0 && fromIdx !== idx) {
+                                  moveMember(fromIdx, idx);
+                                }
+                                setDraggingItem(null);
+                                setDragOverItemId(null);
+                              }}
+                              onDragEnd={() => {
+                                setDraggingItem(null);
+                                setDragOverItemId(null);
+                              }}
+                              className={`rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-4 transition-all ${
+                                isItemDragOver ? "ring-2 ring-blue-400 dark:ring-blue-500" : ""
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                  {canReorder && (
+                                    <ItemReorderControls
+                                      index={idx}
+                                      total={grp.items.length}
+                                      onMoveUp={() => moveMember(idx, idx - 1)}
+                                      onMoveDown={() => moveMember(idx, idx + 1)}
+                                    />
+                                  )}
+
+                                  <div
+                                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                                      item.kind === "bookmark"
+                                        ? "bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400"
+                                        : "bg-amber-50 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400"
+                                    }`}
+                                  >
+                                    {item.kind === "bookmark" ? (
+                                      <Globe size={16} />
+                                    ) : (
+                                      <KeyRound size={16} />
+                                    )}
+                                  </div>
+
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <h4 className="font-semibold text-sm text-gray-900 dark:text-white truncate">
+                                        {item.title}
+                                      </h4>
+                                      {item.hasSecret && (
+                                        <span
+                                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                            item.lockMode === "custom"
+                                              ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                                              : "bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300"
+                                          }`}
+                                        >
+                                          <Lock size={10} />
+                                          {item.lockMode === "custom" ? "独立密码" : "全局加密"}
+                                        </span>
+                                      )}
+                                      {item.tags.map((tag) => (
+                                        <span
+                                          key={tag}
+                                          className="px-1.5 py-0.5 rounded text-[10px] bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400"
+                                        >
+                                          {tag}
+                                        </span>
+                                      ))}
+                                    </div>
+
+                                    {item.url && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenUrl(item.url!)}
+                                        className="mt-1 inline-flex items-center gap-1 text-xs font-mono text-blue-600 dark:text-blue-400 hover:underline max-w-full truncate"
+                                        title={`在浏览器中打开 ${item.url}`}
+                                      >
+                                        <span className="truncate">{item.url}</span>
+                                        <ExternalLink size={11} className="shrink-0" />
+                                      </button>
+                                    )}
+
+                                    {item.note && (
+                                      <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 line-clamp-2">
+                                        {item.note}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleFavorite(item)}
+                                    className={`p-1.5 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 ${
+                                      item.isFavorite ? "text-amber-400" : "text-gray-300 dark:text-gray-600"
+                                    }`}
+                                    title={item.isFavorite ? "取消收藏" : "收藏"}
+                                  >
+                                    <Star size={15} fill={item.isFavorite ? "currentColor" : "none"} />
+                                  </button>
+
+                                  {item.hasSecret && (
+                                    <>
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        onClick={() => handleReveal(item)}
+                                        title="查看加密账密与隐私备注"
+                                      >
+                                        <Eye size={13} className="mr-1" />
+                                        查看密文
+                                      </Button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleQuickCopy(item, "password")}
+                                        className="p-1.5 rounded-md text-gray-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
+                                        title="安全复制密码（跳过剪贴板历史）"
+                                      >
+                                        <Copy size={15} />
+                                      </button>
+                                    </>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleEditEntry(item)}
+                                    className="p-1.5 rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
+                                    title="编辑"
+                                  >
+                                    <Pencil size={15} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(item)}
+                                    className="p-1.5 rounded-md text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20"
+                                    title="删除"
+                                  >
+                                    <Trash2 size={15} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {authModal && (
+        <MasterPasswordModal
+          mode={authModal}
+          status={status}
+          onClose={() => {
+            setAuthModal(null);
+            setPendingAfterUnlock(null);
+          }}
+          onSuccess={(nextStatus) => {
+            setStatus(nextStatus);
+            setAuthModal(null);
+            const cb = pendingAfterUnlock;
+            setPendingAfterUnlock(null);
+            cb?.();
+          }}
+        />
+      )}
+
+      {customPrompt && (
+        <CustomPasswordPrompt
+          title={`验证「${customPrompt.entry.title}」的独立密码`}
+          subtitle="该条目开启了独立二级密码保护，需输入此条目的独立密码后才能解密。"
+          onCancel={() => setCustomPrompt(null)}
+          onConfirm={handleCustomPasswordSubmit}
+        />
+      )}
+
+      {revealed && (
+        <VaultSecretModal
+          entry={revealed.entry}
+          secret={revealed.secret}
+          customPassword={revealed.customPassword}
+          onClose={() => setRevealed(null)}
+          onEditWithSecret={() => {
+            const target = revealed;
+            setRevealed(null);
+            setEditingEntry({
+              entry: target.entry,
+              secret: target.secret,
+              oldCustomPassword: target.customPassword,
+            });
+          }}
+        />
+      )}
+
+      {editingEntry && (
+        <VaultEntryDialog
+          initial={editingEntry.entry}
+          initialSecret={editingEntry.secret}
+          oldCustomPassword={editingEntry.oldCustomPassword}
+          groups={groups}
+          hasMasterPassword={status.hasMasterPassword}
+          globalUnlocked={status.unlocked}
+          onRequestGlobalUnlock={() =>
+            setAuthModal(status.hasMasterPassword ? "unlock" : "setup")
+          }
+          onClose={() => setEditingEntry(null)}
+          onSave={handleSaveEntry}
+        />
+      )}
+    </div>
+  );
+}

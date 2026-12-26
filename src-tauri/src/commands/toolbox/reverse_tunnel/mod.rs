@@ -101,6 +101,9 @@ pub struct ReverseTunnel {
     /// 所属分组
     #[serde(default = "super::default_group")]
     pub group: String,
+    /// 组内排序序号（升序）
+    #[serde(default)]
+    pub sort_order: i32,
     pub created_at: String,
 }
 

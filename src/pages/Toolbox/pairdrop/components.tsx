@@ -272,7 +272,7 @@ export function MessageBubble({
           >
             <button
               onClick={() => onCopyText?.(message.text)}
-              className="opacity-0 group-hover:opacity-100 transition-opacity inline-flex items-center gap-0.5 text-[10px] text-gray-400 hover:text-blue-500"
+              className="opacity-65 group-hover:opacity-100 hover:opacity-100 transition-opacity inline-flex items-center gap-0.5 text-[10px] text-gray-500 dark:text-gray-400 hover:text-blue-500"
               title="复制文本"
             >
               <Copy size={11} />

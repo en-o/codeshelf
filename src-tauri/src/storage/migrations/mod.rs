@@ -35,6 +35,12 @@ pub async fn run_migrations(data_dir: &Path) -> AppResult<()> {
         run_v2().await?;
         set_schema_version(2).await?;
         log::info!("v2 迁移完成，schema_version=2");
+    }
+    if current < 3 {
+        log::info!("数据库 schema_version={}，开始执行 v3 迁移（本地导航与密码本）", current);
+        run_v3().await?;
+        set_schema_version(3).await?;
+        log::info!("v3 迁移完成，schema_version=3");
     } else {
         log::debug!("数据库 schema_version={}，无迁移待执行", current);
     }
@@ -93,6 +99,46 @@ async fn run_v2() -> AppResult<()> {
     .execute(pool())
     .await
     .map_err(|e| crate::error::AppError::from(format!("v2 创建剪贴板哈希索引失败: {}", e)))?;
+
+    Ok(())
+}
+
+/// v3 迁移：新增本地导航与密码本（Vault）加密存储表。
+async fn run_v3() -> AppResult<()> {
+    sqlx::raw_sql(
+        r#"
+        CREATE TABLE IF NOT EXISTS vault_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS vault_entries (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL DEFAULT 'bookmark',
+            title TEXT NOT NULL,
+            url TEXT,
+            group_name TEXT NOT NULL DEFAULT '默认分组',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            note TEXT,
+            is_favorite INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            has_secret INTEGER NOT NULL DEFAULT 0,
+            lock_mode TEXT NOT NULL DEFAULT 'none',
+            secret_ciphertext TEXT,
+            secret_nonce TEXT,
+            secret_salt TEXT,
+            secret_version INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_vault_entries_group ON vault_entries(group_name, sort_order);
+        CREATE INDEX IF NOT EXISTS idx_vault_entries_fav ON vault_entries(is_favorite, updated_at DESC);
+        "#,
+    )
+    .execute(pool())
+    .await
+    .map_err(|e| crate::error::AppError::from(format!("v3 迁移创建密码本表失败: {}", e)))?;
 
     Ok(())
 }

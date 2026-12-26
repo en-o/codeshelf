@@ -63,19 +63,19 @@ export function ContextMenu({ position, items, onClose }: ContextMenuProps) {
   return (
     <div
       ref={menuRef}
-      className="fixed z-[9999] min-w-[180px] p-1 rounded-lg bg-white border border-gray-200 shadow-lg animate-[contextMenuIn_0.12s_ease-out]"
+      className="fixed z-[9999] min-w-[180px] p-1 rounded-lg bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 shadow-lg animate-[contextMenuIn_0.12s_ease-out]"
       style={{ left: pos.x, top: pos.y }}
     >
       {items.map((item, i) => (
         <div key={`${item.label}-${i}`}>
-          {item.dividerBefore && <div className="my-1 h-px bg-gray-200" />}
+          {item.dividerBefore && <div className="my-1 h-px bg-gray-200 dark:bg-slate-700" />}
           <button
             disabled={item.disabled}
             onClick={() => {
               item.onSelect();
               onClose();
             }}
-            className="w-full flex items-center justify-between gap-6 px-3 py-1.5 rounded text-left text-sm text-gray-900 hover:bg-gray-100 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-default"
+            className="w-full flex items-center justify-between gap-6 px-3 py-1.5 rounded text-left text-sm text-gray-900 dark:text-slate-100 hover:bg-gray-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-default"
           >
             <span>{item.label}</span>
             {item.hint && <span className="text-xs text-gray-500">{item.hint}</span>}

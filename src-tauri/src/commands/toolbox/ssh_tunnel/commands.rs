@@ -51,6 +51,22 @@ pub async fn add_ssh_tunnel(input: SshTunnelInput) -> AppResult<SshTunnel> {
         }
     }
 
+    let group = input
+        .group
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(default_group);
+
+    let next_order = {
+        let tunnels = SSH_TUNNELS.lock().await;
+        tunnels
+            .values()
+            .filter(|t| t.group == group)
+            .map(|t| t.sort_order)
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0)
+    };
+
     let id = generate_id();
     let tunnel = SshTunnel {
         id: id.clone(),
@@ -70,10 +86,8 @@ pub async fn add_ssh_tunnel(input: SshTunnelInput) -> AppResult<SshTunnel> {
         last_error: None,
         auto_reconnect: input.auto_reconnect.unwrap_or(true),
         reconnects: 0,
-        group: input
-            .group
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(default_group),
+        group,
+        sort_order: next_order,
         created_at: current_time(),
     };
 
@@ -112,7 +126,24 @@ pub async fn update_ssh_tunnel(tunnel_id: String, input: SshTunnelInput) -> AppR
     }
 
     {
+        let new_group = input
+            .group
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(default_group);
         let mut tunnels = SSH_TUNNELS.lock().await;
+        let next_order_if_moved = if old.group != new_group {
+            Some(
+                tunnels
+                    .values()
+                    .filter(|t| t.group == new_group)
+                    .map(|t| t.sort_order)
+                    .max()
+                    .map(|m| m + 1)
+                    .unwrap_or(0),
+            )
+        } else {
+            None
+        };
         if let Some(t) = tunnels.get_mut(&tunnel_id) {
             t.name = input.name;
             t.local_port = input.local_port;
@@ -124,10 +155,10 @@ pub async fn update_ssh_tunnel(tunnel_id: String, input: SshTunnelInput) -> AppR
             t.auth = input.auth;
             t.expose_lan = input.expose_lan.unwrap_or(false);
             t.auto_reconnect = input.auto_reconnect.unwrap_or(true);
-            t.group = input
-                .group
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(default_group);
+            t.group = new_group;
+            if let Some(order) = next_order_if_moved {
+                t.sort_order = order;
+            }
             t.last_error = None;
         }
     }
@@ -348,7 +379,14 @@ pub async fn get_ssh_tunnels() -> AppResult<Vec<SshTunnel>> {
     }
 
     let tunnels = SSH_TUNNELS.lock().await;
-    Ok(tunnels.values().cloned().collect())
+    let mut list: Vec<SshTunnel> = tunnels.values().cloned().collect();
+    list.sort_by(|a, b| {
+        a.sort_order
+            .cmp(&b.sort_order)
+            .then_with(|| a.created_at.cmp(&b.created_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(list)
 }
 
 #[tauri::command]
@@ -419,8 +457,16 @@ pub async fn set_ssh_tunnel_group(tunnel_id: String, group: String) -> AppResult
 
     {
         let mut tunnels = SSH_TUNNELS.lock().await;
+        let next_order = tunnels
+            .values()
+            .filter(|t| t.group == group && t.id != tunnel_id)
+            .map(|t| t.sort_order)
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0);
         if let Some(t) = tunnels.get_mut(&tunnel_id) {
             t.group = group;
+            t.sort_order = next_order;
         }
     }
 
@@ -439,4 +485,93 @@ pub async fn set_ssh_tunnel_group(tunnel_id: String, group: String) -> AppResult
         .get(&tunnel_id)
         .cloned()
         .ok_or_else(|| crate::error::AppError::from("隧道不存在".to_string()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_ssh_tunnel_group_order() -> AppResult<Vec<String>> {
+    let config = crate::storage::get_storage_config()?;
+    let path = config.ssh_tunnel_groups_file();
+    crate::storage::load_json_or_default(&path, "SSH 隧道分组排序")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reorder_ssh_tunnel_groups(group_order: Vec<String>) -> AppResult<Vec<String>> {
+    let mut seen = std::collections::HashSet::new();
+    let deduped: Vec<String> = group_order
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+        .collect();
+
+    let config = crate::storage::get_storage_config()?;
+    config.ensure_dirs()?;
+    let path = config.ssh_tunnel_groups_file();
+    let to_save = deduped.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::storage::save_json_atomic(&path, &to_save, "SSH 隧道分组排序")
+    })
+    .await
+    .map_err(|e| crate::error::AppError::from(format!("写入分组排序线程失败: {}", e)))??;
+
+    Ok(deduped)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reorder_ssh_tunnels(group: String, ordered_ids: Vec<String>) -> AppResult<()> {
+    ensure_tunnels_loaded().await;
+
+    let target_group = if group.trim().is_empty() {
+        default_group()
+    } else {
+        group.trim().to_string()
+    };
+
+    let backup: Vec<(String, i32)> = {
+        let mut tunnels = SSH_TUNNELS.lock().await;
+        let snapshot: Vec<(String, i32)> = tunnels
+            .values()
+            .filter(|t| t.group == target_group)
+            .map(|t| (t.id.clone(), t.sort_order))
+            .collect();
+
+        let mut assigned = std::collections::HashSet::new();
+        let mut next_idx: i32 = 0;
+        for id in &ordered_ids {
+            if let Some(t) = tunnels.get_mut(id) {
+                if t.group == target_group && assigned.insert(id.clone()) {
+                    t.sort_order = next_idx;
+                    next_idx += 1;
+                }
+            }
+        }
+        // 未出现在 ordered_ids 中的同组项按原顺序排在后面
+        let mut remaining: Vec<(String, i32, String)> = tunnels
+            .values()
+            .filter(|t| t.group == target_group && !assigned.contains(&t.id))
+            .map(|t| (t.id.clone(), t.sort_order, t.created_at.clone()))
+            .collect();
+        remaining.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+        for (id, _, _) in remaining {
+            if let Some(t) = tunnels.get_mut(&id) {
+                t.sort_order = next_idx;
+                next_idx += 1;
+            }
+        }
+        snapshot
+    };
+
+    if let Err(e) = save_tunnels_to_file().await {
+        let mut tunnels = SSH_TUNNELS.lock().await;
+        for (id, old_order) in backup {
+            if let Some(t) = tunnels.get_mut(&id) {
+                t.sort_order = old_order;
+            }
+        }
+        return Err(e);
+    }
+
+    Ok(())
 }

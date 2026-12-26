@@ -63,6 +63,7 @@ export function SshTunnel({ onBack }: SshTunnelProps) {
           ) : (
             <TunnelList
               tunnels={tunnel.tunnels}
+              groupOrder={tunnel.groupOrder}
               copiedId={tunnel.copiedId}
               groups={tunnel.groups}
               callbacks={tunnel.listCallbacks}

@@ -1,4 +1,18 @@
 @import "tailwindcss";
+
+/* 绑定 Tailwind v4 的 dark: 变体到 html.dark 类，避免系统深色模式与应用内浅色模式打架 */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* 补全项目用到的语义色 token（使用兼容所有 WebView2 / WKWebView 版本的 sRGB 十六进制值） */
+@theme {
+  --color-background: #f9fafb;
+  --color-foreground: #111827;
+  --color-muted-foreground: #6b7280;
+  --color-border: #e5e7eb;
+  --color-accent: #f3f4f6;
+  --color-primary: #2563eb;
+}
+
 @import "./git-detail.css";
 @import "./base.css";
 @import "./shelf.css";

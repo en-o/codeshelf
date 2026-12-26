@@ -118,9 +118,13 @@ button { font-family: inherit; cursor: pointer; }
 .msg.self .msg-body { background: var(--accent); border-color: var(--accent); color: white; }
 .msg-time { font-size: 11px; color: var(--text-muted); margin-top: 4px; text-align: right; display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
 .msg.self .msg-time { justify-content: flex-start; }
-.msg-copy-btn { background: none; border: none; color: var(--text-muted); font-size: 11px; cursor: pointer; padding: 0; opacity: 0; transition: opacity 0.15s; }
-.msg:hover .msg-copy-btn { opacity: 1; }
-.msg-copy-btn:hover { color: var(--accent); }
+.msg-copy-btn { background: var(--bg-primary); border: 1px solid var(--border); border-radius: 999px; color: var(--text-secondary); font-size: 11px; cursor: pointer; padding: 2px 9px; min-height: 24px; display: inline-flex; align-items: center; gap: 3px; opacity: 0.85; transition: opacity 0.15s, color 0.15s, border-color 0.15s, background 0.15s; -webkit-tap-highlight-color: transparent; }
+.msg:hover .msg-copy-btn, .msg-copy-btn:focus-visible { opacity: 1; }
+.msg-copy-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.msg-copy-btn.copied { color: var(--green); border-color: var(--green); opacity: 1; }
+@media (hover: none), (max-width: 720px) {
+  .msg-copy-btn { opacity: 1; min-height: 28px; padding: 3px 11px; font-size: 12px; }
+}
 .msg-file { display: flex; align-items: center; gap: 10px; min-width: 200px; }
 .msg-file-icon { width: 36px; height: 36px; background: rgba(255,255,255,0.2); border-radius: 6px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 11px; font-weight: 700; }
 .msg.self .msg-file-icon { background: rgba(255,255,255,0.25); }
@@ -517,7 +521,25 @@ function renderMessages(){
     const div = document.createElement('div');
     div.className = 'msg' + (isSelf ? ' self' : '');
     if (m.kind === 'text'){
-      div.innerHTML = `<div><div class="msg-body">${escapeHTML(m.text)}</div><div class="msg-time"><button class="msg-copy-btn" onclick="copyMsgText(this)">复制</button>${formatTime(m.ts)}</div></div>`;
+      div.innerHTML = `<div><div class="msg-body" title="双击可快速复制">${escapeHTML(m.text)}</div><div class="msg-time"><button type="button" class="msg-copy-btn">复制</button><span>${formatTime(m.ts)}</span></div></div>`;
+      const bodyEl = div.querySelector('.msg-body');
+      const copyBtn = div.querySelector('.msg-copy-btn');
+      const triggerCopy = async () => {
+        const ok = await copyText(m.text);
+        if (ok) {
+          flashCopiedButton(copyBtn);
+          toast('已复制', 'success');
+        } else {
+          selectElementText(bodyEl);
+          toast('已选中文本，请点击系统“复制”', 'error');
+        }
+      };
+      copyBtn.addEventListener('click', triggerCopy);
+      bodyEl.addEventListener('dblclick', () => {
+        const sel = window.getSelection();
+        if (sel && sel.toString().trim()) return;
+        triggerCopy();
+      });
     } else if (m.kind === 'file'){
       const ext = (m.name.split('.').pop() || '').toUpperCase().slice(0,4);
       const isUploading = isSelf && typeof m.uploadProgress === 'number' && m.uploadProgress < 100;
@@ -596,11 +618,26 @@ async function copyText(text){
   return ok;
 }
 
-async function copyMsgText(btn){
-  const body = btn.closest('.msg').querySelector('.msg-body');
-  const text = body ? body.textContent : '';
-  const ok = await copyText(text);
-  toast(ok ? '已复制' : '复制失败，请长按选中文本手动复制', ok ? 'success' : 'error');
+function flashCopiedButton(btn, label = '复制'){
+  if (!btn) return;
+  btn.textContent = '已复制 ✓';
+  btn.classList.add('copied');
+  clearTimeout(btn._copyTimer);
+  btn._copyTimer = setTimeout(() => {
+    btn.textContent = label;
+    btn.classList.remove('copied');
+  }, 1500);
+}
+
+function selectElementText(el){
+  if (!el) return;
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } catch(_) {}
 }
 function sendText(){
   const input = $('text-input');
@@ -740,9 +777,17 @@ function showUrlsModal(urls){
       </div>
     `;
     urlsBox.appendChild(card);
-    card.querySelector('.url-copy').addEventListener('click', async ()=>{
+    const copyBtn = card.querySelector('.url-copy');
+    const urlTextEl = card.querySelector('.url-text');
+    copyBtn.addEventListener('click', async ()=>{
       const ok = await copyText(u.url);
-      toast(ok ? '已复制' : '复制失败，请长按选中地址手动复制', ok ? 'success' : 'error');
+      if (ok) {
+        flashCopiedButton(copyBtn);
+        toast('已复制', 'success');
+      } else {
+        selectElementText(urlTextEl);
+        toast('已选中地址，请点击系统“复制”', 'error');
+      }
     });
   }
   mask.addEventListener('click', (e)=>{ if (e.target === mask) mask.remove(); });

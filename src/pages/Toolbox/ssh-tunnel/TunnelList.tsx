@@ -2,12 +2,9 @@ import { useMemo, useState } from "react";
 import {
   AlertCircle,
   Check,
-  ChevronDown,
-  ChevronRight,
   Copy,
   CopyPlus,
   Edit2,
-  Folder,
   FolderInput,
   KeyRound,
   Lock,
@@ -22,10 +19,18 @@ import {
 import type { SshTunnel } from "@/types/toolbox";
 import { DEFAULT_SSH_GROUP } from "@/types/toolbox";
 import { formatBytes } from "@/services/toolbox";
+import {
+  buildOrderedTunnelGroups,
+  ItemReorderControls,
+  moveArrayItem,
+  TunnelGroupHeader,
+  TunnelGroupsToolbar,
+} from "../shared/tunnelGrouping";
 import type { TunnelListCallbacks } from "./types";
 
 interface TunnelListProps {
   tunnels: SshTunnel[];
+  groupOrder: string[];
   copiedId: string | null;
   groups: string[];
   callbacks: TunnelListCallbacks;
@@ -61,40 +66,114 @@ function needsKeyPath(t: SshTunnel) {
   return t.auth.type === "key" && !t.auth.keyPath;
 }
 
-export function TunnelList({ tunnels, copiedId, groups, callbacks }: TunnelListProps) {
-  // 折叠态按「组名」记录、迁移菜单按「隧道 id」记录——2 秒轮询替换 tunnels 数组时不会被重置
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+export function TunnelList({
+  tunnels,
+  groupOrder,
+  copiedId,
+  groups,
+  callbacks,
+}: TunnelListProps) {
+  // 默认全部收起（仅记录已展开的分组名）—— 2 秒轮询替换 tunnels 数组时不会被重置
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [draggingGroup, setDraggingGroup] = useState<string | null>(null);
+  const [dragOverGroup, setDragOverGroup] = useState<string | null>(null);
+  const [draggingItem, setDraggingItem] = useState<{ group: string; id: string } | null>(null);
+  const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
 
-  // 按分组聚合并稳定排序（默认分组置顶，其余按名），避免轮询导致分组区块抖动
-  const orderedGroups = useMemo(() => {
-    const map = new Map<string, SshTunnel[]>();
-    for (const t of tunnels) {
-      const g = t.group || DEFAULT_SSH_GROUP;
-      if (!map.has(g)) map.set(g, []);
-      map.get(g)!.push(t);
-    }
-    const names = Array.from(map.keys()).sort((a, b) => {
-      if (a === DEFAULT_SSH_GROUP) return -1;
-      if (b === DEFAULT_SSH_GROUP) return 1;
-      return a.localeCompare(b);
-    });
-    return names.map((name) => ({ name, items: map.get(name)! }));
-  }, [tunnels]);
+  const orderedGroups = useMemo(
+    () => buildOrderedTunnelGroups(tunnels, groupOrder),
+    [tunnels, groupOrder],
+  );
 
   if (tunnels.length === 0) {
     return null;
   }
 
-  function renderCard(t: SshTunnel) {
+  const groupNames = orderedGroups.map((g) => g.name);
+  const allExpanded =
+    groupNames.length > 0 && groupNames.every((name) => expandedGroups.has(name));
+
+  function toggleGroup(name: string) {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
+
+  function moveGroup(fromIdx: number, toIdx: number) {
+    const nextOrder = moveArrayItem(groupNames, fromIdx, toIdx);
+    callbacks.onReorderGroups(nextOrder);
+  }
+
+  function moveMember(groupName: string, items: SshTunnel[], fromIdx: number, toIdx: number) {
+    const nextIds = moveArrayItem(
+      items.map((x) => x.id),
+      fromIdx,
+      toIdx,
+    );
+    callbacks.onReorderItems(groupName, nextIds);
+  }
+
+  function renderCard(t: SshTunnel, groupName: string, items: SshTunnel[], index: number) {
     const isActive = t.status === "running" || t.status === "reconnecting";
     const reconnecting = t.status === "reconnecting";
     const currentGroup = t.group || DEFAULT_SSH_GROUP;
     const otherGroups = groups.filter((g) => g !== currentGroup);
+    const isItemDragOver =
+      draggingItem?.group === groupName &&
+      draggingItem.id !== t.id &&
+      dragOverItemId === t.id;
+
     return (
-      <div key={t.id} className="re-card p-5 hover:shadow-md transition-shadow">
+      <div
+        key={t.id}
+        draggable={items.length > 1}
+        onDragStart={(e) => {
+          e.stopPropagation();
+          setDraggingItem({ group: groupName, id: t.id });
+        }}
+        onDragOver={(e) => {
+          if (draggingItem && draggingItem.group === groupName) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (dragOverItemId !== t.id) setDragOverItemId(t.id);
+          }
+        }}
+        onDragLeave={() => {
+          if (dragOverItemId === t.id) setDragOverItemId(null);
+        }}
+        onDrop={(e) => {
+          if (!draggingItem || draggingItem.group !== groupName) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const fromIdx = items.findIndex((x) => x.id === draggingItem.id);
+          const toIdx = index;
+          if (fromIdx >= 0 && fromIdx !== toIdx) {
+            moveMember(groupName, items, fromIdx, toIdx);
+          }
+          setDraggingItem(null);
+          setDragOverItemId(null);
+        }}
+        onDragEnd={() => {
+          setDraggingItem(null);
+          setDragOverItemId(null);
+        }}
+        className={`re-card p-5 hover:shadow-md transition-all ${
+          isItemDragOver ? "ring-2 ring-blue-400 dark:ring-blue-500" : ""
+        }`}
+      >
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4 min-w-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <ItemReorderControls
+              index={index}
+              total={items.length}
+              onMoveUp={() => moveMember(groupName, items, index, index - 1)}
+              onMoveDown={() => moveMember(groupName, items, index, index + 1)}
+            />
+
             <div className="flex items-center gap-2">
               <Network size={18} className="text-emerald-500" />
               <div
@@ -302,25 +381,58 @@ export function TunnelList({ tunnels, copiedId, groups, callbacks }: TunnelListP
   }
 
   return (
-    <div className="space-y-5">
-      {orderedGroups.map(({ name, items }) => {
-        const isCollapsed = collapsed[name];
+    <div className="space-y-4">
+      <TunnelGroupsToolbar
+        groupCount={orderedGroups.length}
+        allExpanded={allExpanded}
+        onExpandAll={() => setExpandedGroups(new Set(groupNames))}
+        onCollapseAll={() => setExpandedGroups(new Set())}
+      />
+      {orderedGroups.map(({ name, items, activeCount }, groupIndex) => {
+        const isExpanded = expandedGroups.has(name);
         return (
           <div key={name} className="space-y-3">
-            <button
-              onClick={() => setCollapsed((prev) => ({ ...prev, [name]: !prev[name] }))}
-              className="flex items-center gap-2 w-full text-left px-1 py-1 hover:opacity-80 transition-opacity"
-            >
-              {isCollapsed ? (
-                <ChevronRight size={16} className="text-gray-400" />
-              ) : (
-                <ChevronDown size={16} className="text-gray-400" />
-              )}
-              <Folder size={15} className="text-gray-400" />
-              <span className="text-sm font-semibold text-gray-700 dark:text-gray-300">{name}</span>
-              <span className="text-xs text-gray-400">{items.length}</span>
-            </button>
-            {!isCollapsed && <div className="space-y-4">{items.map((t) => renderCard(t))}</div>}
+            <TunnelGroupHeader
+              name={name}
+              count={items.length}
+              activeCount={activeCount}
+              expanded={isExpanded}
+              index={groupIndex}
+              total={orderedGroups.length}
+              isDragOver={draggingGroup !== null && draggingGroup !== name && dragOverGroup === name}
+              onToggle={() => toggleGroup(name)}
+              onMoveUp={() => moveGroup(groupIndex, groupIndex - 1)}
+              onMoveDown={() => moveGroup(groupIndex, groupIndex + 1)}
+              onDragStart={() => setDraggingGroup(name)}
+              onDragOver={(e) => {
+                if (draggingGroup && draggingGroup !== name) {
+                  e.preventDefault();
+                  if (dragOverGroup !== name) setDragOverGroup(name);
+                }
+              }}
+              onDragLeave={() => {
+                if (dragOverGroup === name) setDragOverGroup(null);
+              }}
+              onDrop={(e) => {
+                if (!draggingGroup || draggingGroup === name) return;
+                e.preventDefault();
+                const fromIdx = groupNames.indexOf(draggingGroup);
+                if (fromIdx >= 0 && fromIdx !== groupIndex) {
+                  moveGroup(fromIdx, groupIndex);
+                }
+                setDraggingGroup(null);
+                setDragOverGroup(null);
+              }}
+              onDragEnd={() => {
+                setDraggingGroup(null);
+                setDragOverGroup(null);
+              }}
+            />
+            {isExpanded && (
+              <div className="space-y-3 pl-2">
+                {items.map((t, idx) => renderCard(t, name, items, idx))}
+              </div>
+            )}
           </div>
         );
       })}

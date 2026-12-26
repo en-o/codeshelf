@@ -6,10 +6,13 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import {
   addSshTunnel,
+  getSshTunnelGroupOrder,
   getSshTunnels,
   listLocalIps,
   listSshConfigHosts,
   removeSshTunnel,
+  reorderSshTunnelGroups,
+  reorderSshTunnels,
   setSshTunnelGroup,
   startSshTunnel,
   stopSshTunnel,
@@ -25,6 +28,7 @@ const DEFAULT_PORT = "22";
 
 export function useSshTunnel() {
   const [tunnels, setTunnels] = useState<SshTunnel[]>([]);
+  const [groupOrder, setGroupOrder] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [editing, setEditing] = useState<SshTunnel | null>(null);
@@ -59,6 +63,9 @@ export function useSshTunnel() {
 
   useEffect(() => {
     loadAll();
+    getSshTunnelGroupOrder()
+      .then(setGroupOrder)
+      .catch((err) => console.warn("读取 SSH 隧道分组排序失败:", err));
     listSshConfigHosts()
       .then(setSshConfigHosts)
       .catch((err) => console.warn("读取 ~/.ssh/config 失败:", err));
@@ -321,6 +328,36 @@ export function useSshTunnel() {
     }
   }
 
+  async function handleReorderGroups(nextOrder: string[]) {
+    const prev = groupOrder;
+    setGroupOrder(nextOrder);
+    try {
+      const saved = await reorderSshTunnelGroups(nextOrder);
+      setGroupOrder(saved);
+    } catch (err) {
+      setGroupOrder(prev);
+      showToast("error", "保存分组顺序失败", errMsg(err));
+    }
+  }
+
+  async function handleReorderItems(group: string, orderedIds: string[]) {
+    const prev = tunnels;
+    const rank = new Map(orderedIds.map((id, i) => [id, i]));
+    setTunnels((list) =>
+      list.map((t) => {
+        if ((t.group || DEFAULT_SSH_GROUP) !== group) return t;
+        const idx = rank.get(t.id);
+        return idx !== undefined ? { ...t, sortOrder: idx } : t;
+      }),
+    );
+    try {
+      await reorderSshTunnels(group, orderedIds);
+    } catch (err) {
+      setTunnels(prev);
+      showToast("error", "保存成员顺序失败", errMsg(err));
+    }
+  }
+
   // 导出：**一切秘密都不出去**。
   // 私钥路径换机无效，密码 / passphrase 更是账户凭据 —— 用户把 JSON 发给同事、
   // 传到网盘或贴进工单时，这些字段会一起走。导入方需要自己重新填。
@@ -474,6 +511,7 @@ export function useSshTunnel() {
 
   return {
     tunnels,
+    groupOrder,
     loading,
     showAddDialog,
     deleteConfirm,
@@ -496,6 +534,8 @@ export function useSshTunnel() {
       onTest: handleTest,
       onDuplicate: openDuplicateDialog,
       onMoveToGroup: moveToGroup,
+      onReorderGroups: handleReorderGroups,
+      onReorderItems: handleReorderItems,
     },
     formProps: {
       editing,

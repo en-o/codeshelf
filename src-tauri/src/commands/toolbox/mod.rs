@@ -15,6 +15,7 @@ pub mod server;
 pub mod ssh_hostkey;
 pub mod shortcuts;
 pub mod ssh_tunnel;
+pub mod vault;
 
 use serde::{Deserialize, Serialize};
 
@@ -295,6 +296,9 @@ pub struct SshTunnel {
     /// 所属分组；旧数据无此字段时落入「默认分组」
     #[serde(default = "default_group")]
     pub group: String,
+    /// 组内排序序号（升序）
+    #[serde(default)]
+    pub sort_order: i32,
     pub created_at: String,
 }
 

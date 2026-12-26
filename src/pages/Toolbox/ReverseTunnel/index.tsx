@@ -32,14 +32,25 @@ import { ReverseTunnelExportDialog } from "./ReverseTunnelExportDialog";
 import { TunnelFormDialog } from "./TunnelFormDialog";
 import {
   addReverseTunnel,
+  getReverseTunnelGroupOrder,
   getReverseTunnels,
   listReverseSshConfigHosts,
   removeReverseTunnel,
+  reorderReverseTunnelGroups,
+  reorderReverseTunnels,
   setReverseTunnelGroup,
   startReverseTunnel,
   stopReverseTunnel,
   updateReverseTunnel,
 } from "@/services/toolbox";
+import { errMsg } from "@/utils/errMsg";
+import {
+  buildOrderedTunnelGroups,
+  ItemReorderControls,
+  moveArrayItem,
+  TunnelGroupHeader,
+  TunnelGroupsToolbar,
+} from "../shared/tunnelGrouping";
 import { startWithHostKeyTrust } from "@/services/ssh/hostKeyTrust";
 import { DEFAULT_SSH_GROUP } from "@/types/toolbox";
 import type {
@@ -63,6 +74,12 @@ type FormState = { mode: "create" | "edit"; initial: ReverseTunnelModel | null }
 
 export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
   const [tunnels, setTunnels] = useState<ReverseTunnelModel[]>([]);
+  const [groupOrder, setGroupOrder] = useState<string[]>([]);
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  const [draggingGroup, setDraggingGroup] = useState<string | null>(null);
+  const [dragOverGroup, setDragOverGroup] = useState<string | null>(null);
+  const [draggingItem, setDraggingItem] = useState<{ group: string; id: string } | null>(null);
+  const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [sshConfigHosts, setSshConfigHosts] = useState<string[]>([]);
   const [formState, setFormState] = useState<FormState | null>(null);
@@ -78,21 +95,14 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
     return Array.from(set);
   }, [tunnels]);
 
-  // 按分组聚合列表（默认分组置顶，其余按名）
-  const grouped = useMemo(() => {
-    const map = new Map<string, ReverseTunnelModel[]>();
-    for (const t of tunnels) {
-      const g = t.group || DEFAULT_SSH_GROUP;
-      if (!map.has(g)) map.set(g, []);
-      map.get(g)!.push(t);
-    }
-    const names = Array.from(map.keys()).sort((a, b) => {
-      if (a === DEFAULT_SSH_GROUP) return -1;
-      if (b === DEFAULT_SSH_GROUP) return 1;
-      return a.localeCompare(b);
-    });
-    return names.map((name) => ({ name, items: map.get(name)! }));
-  }, [tunnels]);
+  // 按持久化分组顺序 + 组内 sortOrder 聚合并稳定排序
+  const grouped = useMemo(
+    () => buildOrderedTunnelGroups(tunnels, groupOrder),
+    [tunnels, groupOrder],
+  );
+  const groupNames = useMemo(() => grouped.map((g) => g.name), [grouped]);
+  const allExpanded =
+    groupNames.length > 0 && groupNames.every((name) => expandedGroups.has(name));
 
   const hasActiveTunnel = tunnels.some(
     (t) => t.status === "running" || t.status === "reconnecting",
@@ -100,11 +110,53 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
 
   useEffect(() => {
     loadAll();
+    getReverseTunnelGroupOrder()
+      .then(setGroupOrder)
+      .catch((err) => console.warn("读取内网穿透分组排序失败:", err));
     listReverseSshConfigHosts()
       .then(setSshConfigHosts)
       .catch((err) => console.warn("读取 ~/.ssh/config 失败:", err));
   }, []);
   usePolling(loadAll, 2000, hasActiveTunnel);
+
+  function toggleGroup(name: string) {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
+
+  async function handleReorderGroups(nextOrder: string[]) {
+    const prev = groupOrder;
+    setGroupOrder(nextOrder);
+    try {
+      const saved = await reorderReverseTunnelGroups(nextOrder);
+      setGroupOrder(saved);
+    } catch (err) {
+      setGroupOrder(prev);
+      showToast("error", "保存分组顺序失败", errMsg(err));
+    }
+  }
+
+  async function handleReorderItems(group: string, orderedIds: string[]) {
+    const prev = tunnels;
+    const rank = new Map(orderedIds.map((id, i) => [id, i]));
+    setTunnels((list) =>
+      list.map((t) => {
+        if ((t.group || DEFAULT_SSH_GROUP) !== group) return t;
+        const idx = rank.get(t.id);
+        return idx !== undefined ? { ...t, sortOrder: idx } : t;
+      }),
+    );
+    try {
+      await reorderReverseTunnels(group, orderedIds);
+    } catch (err) {
+      setTunnels(prev);
+      showToast("error", "保存成员顺序失败", errMsg(err));
+    }
+  }
 
   async function loadAll() {
     try {
@@ -406,27 +458,125 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
               </Button>
             </div>
           ) : (
-            <div className="space-y-5">
-              {grouped.map((grp) => (
-                <div key={grp.name}>
-                  <div className="flex items-center gap-2 mb-2 px-1">
-                    <Layers size={13} className="text-gray-400" />
-                    <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-                      {grp.name}
-                    </span>
-                    <span className="text-xs text-gray-400">{grp.items.length}</span>
-                  </div>
-                  <div className="space-y-3">
-                    {grp.items.map((t) => {
+            <div className="space-y-4">
+              <TunnelGroupsToolbar
+                groupCount={grouped.length}
+                allExpanded={allExpanded}
+                onExpandAll={() => setExpandedGroups(new Set(groupNames))}
+                onCollapseAll={() => setExpandedGroups(new Set())}
+              />
+              {grouped.map((grp, groupIndex) => {
+                const isExpanded = expandedGroups.has(grp.name);
+                return (
+                <div key={grp.name} className="space-y-3">
+                  <TunnelGroupHeader
+                    name={grp.name}
+                    count={grp.items.length}
+                    activeCount={grp.activeCount}
+                    expanded={isExpanded}
+                    index={groupIndex}
+                    total={grouped.length}
+                    isDragOver={
+                      draggingGroup !== null &&
+                      draggingGroup !== grp.name &&
+                      dragOverGroup === grp.name
+                    }
+                    onToggle={() => toggleGroup(grp.name)}
+                    onMoveUp={() =>
+                      handleReorderGroups(moveArrayItem(groupNames, groupIndex, groupIndex - 1))
+                    }
+                    onMoveDown={() =>
+                      handleReorderGroups(moveArrayItem(groupNames, groupIndex, groupIndex + 1))
+                    }
+                    onDragStart={() => setDraggingGroup(grp.name)}
+                    onDragOver={(e) => {
+                      if (draggingGroup && draggingGroup !== grp.name) {
+                        e.preventDefault();
+                        if (dragOverGroup !== grp.name) setDragOverGroup(grp.name);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverGroup === grp.name) setDragOverGroup(null);
+                    }}
+                    onDrop={(e) => {
+                      if (!draggingGroup || draggingGroup === grp.name) return;
+                      e.preventDefault();
+                      const fromIdx = groupNames.indexOf(draggingGroup);
+                      if (fromIdx >= 0 && fromIdx !== groupIndex) {
+                        handleReorderGroups(moveArrayItem(groupNames, fromIdx, groupIndex));
+                      }
+                      setDraggingGroup(null);
+                      setDragOverGroup(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingGroup(null);
+                      setDragOverGroup(null);
+                    }}
+                  />
+                  {isExpanded && (
+                  <div className="space-y-3 pl-2">
+                    {grp.items.map((t, itemIndex) => {
                       const running = t.status === "running";
                       const reconnecting = t.status === "reconnecting";
+                      const isItemDragOver =
+                        draggingItem?.group === grp.name &&
+                        draggingItem.id !== t.id &&
+                        dragOverItemId === t.id;
+                      const moveMember = (from: number, to: number) =>
+                        handleReorderItems(
+                          grp.name,
+                          moveArrayItem(
+                            grp.items.map((x) => x.id),
+                            from,
+                            to,
+                          ),
+                        );
                       return (
                   <div
                     key={t.id}
-                    className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-4"
+                    draggable={grp.items.length > 1}
+                    onDragStart={(e) => {
+                      e.stopPropagation();
+                      setDraggingItem({ group: grp.name, id: t.id });
+                    }}
+                    onDragOver={(e) => {
+                      if (draggingItem && draggingItem.group === grp.name) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (dragOverItemId !== t.id) setDragOverItemId(t.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverItemId === t.id) setDragOverItemId(null);
+                    }}
+                    onDrop={(e) => {
+                      if (!draggingItem || draggingItem.group !== grp.name) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const fromIdx = grp.items.findIndex((x) => x.id === draggingItem.id);
+                      if (fromIdx >= 0 && fromIdx !== itemIndex) {
+                        moveMember(fromIdx, itemIndex);
+                      }
+                      setDraggingItem(null);
+                      setDragOverItemId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingItem(null);
+                      setDragOverItemId(null);
+                    }}
+                    className={`rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-4 transition-all ${
+                      isItemDragOver ? "ring-2 ring-blue-400 dark:ring-blue-500" : ""
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <ItemReorderControls
+                          index={itemIndex}
+                          total={grp.items.length}
+                          onMoveUp={() => moveMember(itemIndex, itemIndex - 1)}
+                          onMoveDown={() => moveMember(itemIndex, itemIndex + 1)}
+                        />
+                        <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <span
                             className={`inline-block w-2 h-2 rounded-full ${
@@ -481,6 +631,7 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
                             {t.lastError}
                           </p>
                         )}
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -566,8 +717,10 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
                       );
                     })}
                   </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

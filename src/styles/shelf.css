@@ -8,17 +8,19 @@
   top: 0;
   bottom: 0;
   width: 200px;
-  background: white;
+  background-color: #ffffff;
   border-right: 1px solid #e5e7eb;
   display: flex;
   flex-direction: column;
   padding: 20px 0 0 0;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
-  transition: 0.25s ease;
+  transition: transform 0.25s ease;
   flex-shrink: 0;
   z-index: 10;
   overflow-y: auto;
   border-radius: 12px 0 0 12px;
+  backface-visibility: hidden;
+  isolation: isolate;
 }
 
 .re-nav.collapsed {
@@ -75,13 +77,12 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  transition: 0.25s ease;
+  transition: margin-left 0.25s ease;
   min-width: 0;
   height: 100%;
   overflow: hidden;
-  margin-left: 200px;
   margin: 6px 6px 6px 206px;
-  background: white;
+  background-color: #ffffff;
   border-radius: 12px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
 }
@@ -98,7 +99,7 @@
   align-items: center;
   gap: 16px;
   padding: 10px 24px;
-  background: white;
+  background-color: #ffffff;
   border-bottom: 1px solid #e5e7eb;
   border-radius: 12px 12px 0 0;
 }

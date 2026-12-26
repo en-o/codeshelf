@@ -17,6 +17,25 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* 应用外壳：在透明无边框窗口内提供稳定不透明的 sRGB 十六进制底色与圆角裁切，
+   避免旧版 WebView2 / WKWebView 不支持 oklch() / color-mix() 时回退为透明露底。 */
+.app-shell {
+  background-color: #f9fafb;
+  color: #111827;
+  border-radius: 12px;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.app-shell-border {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+
 /* ====== macOS 风格窗口控制按钮 ====== */
 .mac-window-controls {
   display: flex;

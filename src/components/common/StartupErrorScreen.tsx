@@ -32,7 +32,7 @@ export function StartupErrorScreen({ status }: { status: StartupStatus }) {
   };
 
   return (
-    <div className="h-screen overflow-auto bg-background p-8">
+    <div className="app-shell h-screen overflow-auto p-8">
       <div className="mx-auto max-w-2xl space-y-6">
         <div>
           <h1 className="text-xl font-semibold text-destructive">CodeShelf 无法正常启动</h1>

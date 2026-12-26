@@ -165,6 +165,8 @@ export interface SshTunnel {
   reconnects: number;
   /** 所属分组；旧数据无此字段时为「默认分组」 */
   group: string;
+  /** 组内排序序号（升序） */
+  sortOrder?: number;
   createdAt: string;
 }
 
@@ -218,6 +220,7 @@ export interface ReverseTunnel {
   autoReconnect: boolean;
   reconnects: number;
   group: string;
+  sortOrder?: number;
   createdAt: string;
 }
 
@@ -449,7 +452,7 @@ export interface ConfigProfile {
 
 // ============== 工具箱页面状态 ==============
 
-export type ToolType = "monitor" | "downloader" | "server" | "docker" | "claude" | "netcat" | "shortcuts" | "clipboard" | "resume" | "sshTunnel" | "reverseTunnel" | "pairdrop" | "netdiag";
+export type ToolType = "monitor" | "downloader" | "server" | "docker" | "claude" | "netcat" | "shortcuts" | "clipboard" | "resume" | "sshTunnel" | "reverseTunnel" | "pairdrop" | "netdiag" | "vault";
 
 export interface ToolInfo {
   id: ToolType;

@@ -187,6 +187,18 @@ export async function setSshTunnelGroup(
   return invoke("set_ssh_tunnel_group", { tunnelId, group });
 }
 
+export async function getSshTunnelGroupOrder(): Promise<string[]> {
+  return invoke("get_ssh_tunnel_group_order");
+}
+
+export async function reorderSshTunnelGroups(groupOrder: string[]): Promise<string[]> {
+  return invoke("reorder_ssh_tunnel_groups", { groupOrder });
+}
+
+export async function reorderSshTunnels(group: string, orderedIds: string[]): Promise<void> {
+  return invoke("reorder_ssh_tunnels", { group, orderedIds });
+}
+
 export async function testSshTunnel(tunnelId: string): Promise<TestPortResult> {
   return invoke("test_ssh_tunnel", { tunnelId });
 }
@@ -231,6 +243,18 @@ export async function setReverseTunnelGroup(
   group: string
 ): Promise<ReverseTunnel> {
   return invoke("set_reverse_tunnel_group", { tunnelId, group });
+}
+
+export async function getReverseTunnelGroupOrder(): Promise<string[]> {
+  return invoke("get_reverse_tunnel_group_order");
+}
+
+export async function reorderReverseTunnelGroups(groupOrder: string[]): Promise<string[]> {
+  return invoke("reorder_reverse_tunnel_groups", { groupOrder });
+}
+
+export async function reorderReverseTunnels(group: string, orderedIds: string[]): Promise<void> {
+  return invoke("reorder_reverse_tunnels", { group, orderedIds });
 }
 
 // ============== 静态服务 ==============

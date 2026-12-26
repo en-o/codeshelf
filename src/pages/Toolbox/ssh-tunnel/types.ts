@@ -22,4 +22,6 @@ export interface TunnelListCallbacks {
   onTest: (tunnel: SshTunnel) => void;
   onDuplicate: (tunnel: SshTunnel) => void;
   onMoveToGroup: (tunnel: SshTunnel, group: string) => void;
+  onReorderGroups: (groupOrder: string[]) => void;
+  onReorderItems: (group: string, orderedIds: string[]) => void;
 }
