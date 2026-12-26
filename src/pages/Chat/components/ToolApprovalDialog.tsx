@@ -35,18 +35,18 @@ export function ToolApprovalDialog({ pending, onDecide }: ToolApprovalDialogProp
         </div>
         <div className="space-y-2">
           <div className="text-xs text-gray-500">工具名称</div>
-          <div className={`font-mono text-sm px-2 py-1 rounded ${destructive ? "bg-amber-50 text-amber-700 border border-amber-200" : "bg-gray-100 text-gray-800"}`}>
+          <div className={`font-mono text-sm px-2 py-1 rounded ${destructive ? "bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800" : "bg-gray-100 text-gray-800"}`}>
             {pending.name}
           </div>
         </div>
         <div className="space-y-2">
           <div className="text-xs text-gray-500">参数</div>
-          <pre className="font-mono text-xs bg-gray-50 border border-gray-200 rounded p-2 overflow-auto max-h-64 whitespace-pre-wrap">
+          <pre className="font-mono text-xs bg-gray-50 border border-gray-200 rounded p-2 overflow-auto max-h-64 whitespace-pre-wrap text-gray-800">
             {parsed}
           </pre>
         </div>
         {destructive && (
-          <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded p-2">
+          <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded p-2">
             ⚠ 这类工具会修改文件或执行命令，请确认参数无误。
           </div>
         )}

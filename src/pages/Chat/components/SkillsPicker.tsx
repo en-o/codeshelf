@@ -28,6 +28,15 @@ export function SkillsPicker({ open, onClose, onSelect }: SkillsPickerProps) {
     return skills.filter((s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q));
   }, [skills, query]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   function render(skill: Skill, argsVal: string): string {
@@ -35,8 +44,13 @@ export function SkillsPicker({ open, onClose, onSelect }: SkillsPickerProps) {
   }
 
   return (
-    <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50">
-      <div className="bg-white rounded-lg w-[720px] max-w-[92vw] h-[70vh] flex overflow-hidden">
+    <div
+      className="fixed inset-0 bg-black/40 flex items-center justify-center z-50"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="bg-white rounded-lg border border-gray-200 shadow-xl w-[720px] max-w-[92vw] h-[70vh] flex overflow-hidden">
         <div className="w-64 border-r border-gray-200 flex flex-col">
           <div className="px-3 py-2 border-b border-gray-200 flex items-center gap-2">
             <BookMarked size={14} className="text-blue-500" />
@@ -54,13 +68,13 @@ export function SkillsPicker({ open, onClose, onSelect }: SkillsPickerProps) {
             {filtered.map((s) => (
               <button
                 key={s.name}
-                className={`w-full text-left px-3 py-2 text-sm border-b border-gray-100 hover:bg-gray-50 ${selected?.name === s.name ? "bg-blue-50" : ""}`}
+                className={`w-full text-left px-3 py-2 text-sm border-b border-gray-100 hover:bg-gray-50 dark:hover:bg-slate-800 ${selected?.name === s.name ? "bg-blue-50 dark:bg-blue-950" : ""}`}
                 onClick={() => {
                   setSelected(s);
                   setArgs("");
                 }}
               >
-                <div className="font-mono text-blue-700 text-xs">/{s.name}</div>
+                <div className="font-mono text-blue-700 dark:text-blue-300 text-xs">/{s.name}</div>
                 <div className="text-[11px] text-gray-500 truncate">{s.description}</div>
               </button>
             ))}

@@ -37,6 +37,15 @@ export function SessionConfigPanel({ open, session, focus, onClose, onSave }: Se
     if (open) setValues(toValues(session));
   }, [open, session]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   function update<K extends keyof SessionConfigValues>(key: K, value: SessionConfigValues[K]) {
@@ -240,8 +249,13 @@ function NumberRow({ label, hint, min, max, step, value, onChange }: NumberRowPr
         placeholder="服务端默认"
         disabled={!enabled}
         onChange={(e) => {
-          const n = Number(e.target.value);
-          onChange(Number.isNaN(n) ? null : n);
+          const raw = e.target.value.trim();
+          if (raw === "") {
+            onChange(null);
+            return;
+          }
+          const n = Number(raw);
+          onChange(Number.isNaN(n) || n < min ? null : n);
         }}
       />
       <div className="text-[11px] text-gray-400">{hint}</div>

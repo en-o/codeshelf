@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { ChevronsLeft, ChevronsRight, Plus, Search, Upload } from "lucide-react";
+import { Tip } from "@/components/ui";
 import type { ChatSessionSummary } from "@/types";
 import { SessionItem } from "./SessionItem";
 import { groupSessions } from "../utils/groupSessions";
@@ -50,20 +51,22 @@ export function SessionSidebar({
   if (collapsed) {
     return (
       <aside className="w-12 flex-shrink-0 border-r border-gray-200 py-3 flex flex-col items-center gap-2 bg-white">
-        <button
-          className="p-1.5 text-gray-500 rounded-lg hover:bg-gray-100"
-          onClick={onToggleCollapsed}
-          title="展开会话列表"
-        >
-          <ChevronsRight size={16} />
-        </button>
-        <button
-          className="p-1.5 bg-blue-500 text-white rounded-lg disabled:opacity-60 hover:bg-blue-600"
-          onClick={onCreate}
-          title={isConfigured ? "新建会话" : "尚未配置模型，先去配置"}
-        >
-          <Plus size={14} />
-        </button>
+        <Tip label="展开会话列表">
+          <button
+            className="p-1.5 text-gray-500 rounded-lg hover:bg-gray-100"
+            onClick={onToggleCollapsed}
+          >
+            <ChevronsRight size={16} />
+          </button>
+        </Tip>
+        <Tip label={isConfigured ? "新建会话" : "尚未配置模型，先去配置"}>
+          <button
+            className="p-1.5 bg-blue-500 text-white rounded-lg disabled:opacity-60 hover:bg-blue-600"
+            onClick={onCreate}
+          >
+            <Plus size={14} />
+          </button>
+        </Tip>
       </aside>
     );
   }
@@ -72,30 +75,33 @@ export function SessionSidebar({
     <aside className="w-72 flex-shrink-0 border-r border-gray-200 p-4 space-y-3 flex flex-col overflow-hidden bg-white">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1">
-          <button
-            className="p-1 text-gray-500 rounded hover:bg-gray-100"
-            onClick={onToggleCollapsed}
-            title="收起会话列表"
-          >
-            <ChevronsLeft size={14} />
-          </button>
+          <Tip label="收起会话列表">
+            <button
+              className="p-1 text-gray-500 rounded hover:bg-gray-100"
+              onClick={onToggleCollapsed}
+            >
+              <ChevronsLeft size={14} />
+            </button>
+          </Tip>
           <div className="text-sm font-semibold">会话列表</div>
         </div>
         <div className="flex items-center gap-1">
-          <button
-            className="px-2 py-1 text-xs border border-gray-200 text-gray-600 rounded-lg flex items-center gap-1 hover:bg-gray-50"
-            onClick={onImport}
-            title="从 JSON 导入会话"
-          >
-            <Upload size={12} />
-          </button>
-          <button
-            className="px-2 py-1 text-xs bg-blue-500 text-white rounded-lg flex items-center gap-1 disabled:opacity-60"
-            onClick={onCreate}
-            title={isConfigured ? "新建会话" : "尚未配置模型，先去配置"}
-          >
-            <Plus size={12} /> 新建
-          </button>
+          <Tip label="从 JSON 导入会话">
+            <button
+              className="px-2 py-1 text-xs border border-gray-200 text-gray-600 rounded-lg flex items-center gap-1 hover:bg-gray-50 dark:hover:bg-slate-700"
+              onClick={onImport}
+            >
+              <Upload size={12} />
+            </button>
+          </Tip>
+          <Tip label={isConfigured ? "新建会话" : "尚未配置模型，先去配置"}>
+            <button
+              className="px-2 py-1 text-xs bg-blue-500 text-white rounded-lg flex items-center gap-1 disabled:opacity-60 hover:bg-blue-600"
+              onClick={onCreate}
+            >
+              <Plus size={12} /> 新建
+            </button>
+          </Tip>
         </div>
       </div>
 

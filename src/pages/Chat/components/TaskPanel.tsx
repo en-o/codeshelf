@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { CheckCircle2, Circle, Clock, Trash2, Plus, X } from "lucide-react";
+import { showToast, Tip } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import {
   createChatTask,
   deleteChatTask,
@@ -40,10 +42,19 @@ export function TaskPanel({ sessionId, open, onClose }: TaskPanelProps) {
     try {
       const list = await listChatTasks(sessionId);
       setTasks(list);
-    } catch {
-      /* ignore */
+    } catch (err) {
+      showToast("error", "加载任务失败", errMsg(err, "请重试"));
     }
   }
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -76,8 +87,8 @@ export function TaskPanel({ sessionId, open, onClose }: TaskPanelProps) {
     try {
       await updateChatTask({ sessionId, taskId: t.id, status: nextStatus(t.status) });
       refresh();
-    } catch {
-      /* ignore */
+    } catch (err) {
+      showToast("error", "更新任务状态失败", errMsg(err, "请重试"));
     }
   }
 
@@ -85,8 +96,8 @@ export function TaskPanel({ sessionId, open, onClose }: TaskPanelProps) {
     try {
       await deleteChatTask(sessionId, t.id);
       refresh();
-    } catch {
-      /* ignore */
+    } catch (err) {
+      showToast("error", "删除任务失败", errMsg(err, "请重试"));
     }
   }
 
@@ -98,8 +109,8 @@ export function TaskPanel({ sessionId, open, onClose }: TaskPanelProps) {
       setDescription("");
       setAddOpen(false);
       refresh();
-    } catch {
-      /* ignore */
+    } catch (err) {
+      showToast("error", "创建任务失败", errMsg(err, "请重试"));
     }
   }
 
@@ -115,26 +126,29 @@ export function TaskPanel({ sessionId, open, onClose }: TaskPanelProps) {
             >
               <Plus size={12} /> 新建
             </button>
-            <button className="text-gray-400 hover:text-gray-700" onClick={onClose}>
-              <X size={16} />
-            </button>
+            <Tip label="关闭任务面板">
+              <button className="text-gray-400 hover:text-gray-700" onClick={onClose}>
+                <X size={16} />
+              </button>
+            </Tip>
           </div>
         </div>
         {!hintDismissed && (
-          <div className="px-4 py-2 bg-blue-50 border-b border-blue-100 text-[11px] text-blue-800 flex items-start gap-2">
+          <div className="px-4 py-2 bg-blue-50 dark:bg-blue-950 border-b border-blue-100 dark:border-blue-800 text-[11px] text-blue-800 dark:text-blue-200 flex items-start gap-2">
             <div className="flex-1 leading-tight">
               本会话的待办清单。启用工具后，LLM 可通过 <code className="font-mono">TaskCreate</code> / <code className="font-mono">TaskUpdate</code> / <code className="font-mono">TaskList</code> 自动维护（简化版 Claude Code 任务追踪）；也可手动增删改。
             </div>
-            <button
-              className="text-blue-500 hover:text-blue-700 flex-shrink-0"
-              onClick={() => {
-                try { localStorage.setItem("chat.taskPanelHintDismissed", "1"); } catch { /* ignore */ }
-                setHintDismissed(true);
-              }}
-              title="不再提示"
-            >
-              <X size={12} />
-            </button>
+            <Tip label="不再提示">
+              <button
+                className="text-blue-500 dark:text-blue-300 hover:text-blue-700 flex-shrink-0"
+                onClick={() => {
+                  try { localStorage.setItem("chat.taskPanelHintDismissed", "1"); } catch { /* ignore */ }
+                  setHintDismissed(true);
+                }}
+              >
+                <X size={12} />
+              </button>
+            </Tip>
           </div>
         )}
         {addOpen && (
@@ -174,9 +188,11 @@ export function TaskPanel({ sessionId, open, onClose }: TaskPanelProps) {
                 {list.map((t) => (
                   <div key={t.id} className="border border-gray-200 rounded p-2 group">
                     <div className="flex items-start gap-2">
-                      <button className="mt-0.5" onClick={() => toggle(t)} title="切换状态">
-                        {statusIcon(t.status)}
-                      </button>
+                      <Tip label="切换任务状态">
+                        <button className="mt-0.5" onClick={() => toggle(t)}>
+                          {statusIcon(t.status)}
+                        </button>
+                      </Tip>
                       <div className="flex-1 min-w-0">
                         <div className={`text-sm ${t.status === "completed" ? "line-through text-gray-400" : "text-gray-800"}`}>
                           {t.subject}
@@ -185,13 +201,14 @@ export function TaskPanel({ sessionId, open, onClose }: TaskPanelProps) {
                           <div className="text-xs text-gray-500 mt-0.5 whitespace-pre-wrap">{t.description}</div>
                         )}
                       </div>
-                      <button
-                        className="opacity-0 group-hover:opacity-100 text-gray-300 hover:text-red-500"
-                        onClick={() => remove(t)}
-                        title="删除"
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      <Tip label="删除任务">
+                        <button
+                          className="text-gray-400 hover:text-red-500 transition-colors"
+                          onClick={() => remove(t)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </Tip>
                     </div>
                   </div>
                 ))}

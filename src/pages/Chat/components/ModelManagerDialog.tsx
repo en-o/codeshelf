@@ -1,8 +1,9 @@
 // 模型管理弹窗：勾选模型启用/视觉、删除模型、快速添加模型
 
-import { useState } from "react";
-import { showToast } from "@/components/ui";
+import { useEffect, useMemo, useState } from "react";
+import { showToast, Tip } from "@/components/ui";
 import { confirmDialog } from "@/components/common/useConfirm";
+import { errMsg } from "@/utils/errMsg";
 import type { AiProviderConfig } from "@/types";
 
 interface ModelManagerDialogProps {
@@ -25,24 +26,39 @@ export function ModelManagerDialog({
   initialProviderId,
 }: ModelManagerDialogProps) {
 
-  /**
-   * saveAiProviders 现在会在写盘失败时回滚并抛出（见 aiProvidersStore）。
-   * 这些都是 onChange 里的 async 回调，不接住就是一个静默的 unhandled rejection，
-   * 界面上勾选框看着变了、其实没存下来。
-   */
-  async function persist(next: AiProviderConfig[]) {
+  const enabledProviders = useMemo(() => normalized.filter((p) => p.enabled), [normalized]);
+
+  async function persist(next: AiProviderConfig[]): Promise<boolean> {
     try {
       await saveAiProviders(next);
+      return true;
     } catch (e) {
-      showToast(
-        "error",
-        "保存失败",
-        typeof e === "string" && e ? e : e instanceof Error ? e.message : "配置未写入磁盘，请重试",
-      );
+      showToast("error", "保存失败", errMsg(e, "配置未写入磁盘，请重试"));
+      return false;
     }
   }
   const [qmProviderId, setQmProviderId] = useState<string>(initialProviderId);
   const [qmModelId, setQmModelId] = useState("");
+
+  // 弹窗保持挂载，打开或供应商列表变化时必须同步默认选中项，避免一直停在空字符串导致添加按钮永久置灰
+  useEffect(() => {
+    if (!open) return;
+    const validIds = new Set(enabledProviders.map((p) => p.id));
+    if (initialProviderId && validIds.has(initialProviderId)) {
+      setQmProviderId(initialProviderId);
+    } else if (!qmProviderId || !validIds.has(qmProviderId)) {
+      setQmProviderId(enabledProviders[0]?.id ?? "");
+    }
+  }, [open, initialProviderId, enabledProviders, qmProviderId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -107,24 +123,25 @@ export function ModelManagerDialog({
                       />
                       视觉
                     </label>
-                    <button
-                      className="text-gray-300 hover:text-red-500"
-                      title="删除"
-                      onClick={async () => {
-                        const ok = await confirmDialog({
-                          title: "删除模型",
-                          description: `确定删除模型 ${m.model}？`,
-                          variant: "danger",
-                          confirmLabel: "删除",
-                        });
-                        if (!ok) return;
-                        const next = aiProviders.map((pp) => pp.id === p.id ? {
-                          ...pp,
-                          models: pp.models.filter((mm) => mm.id !== m.id),
-                        } : pp);
-                        await persist(next);
-                      }}
-                    >×</button>
+                    <Tip label={`删除模型 ${m.model}`}>
+                      <button
+                        className="text-gray-400 hover:text-red-500 px-1"
+                        onClick={async () => {
+                          const ok = await confirmDialog({
+                            title: "删除模型",
+                            description: `确定删除模型 ${m.model}？`,
+                            variant: "danger",
+                            confirmLabel: "删除",
+                          });
+                          if (!ok) return;
+                          const next = aiProviders.map((pp) => pp.id === p.id ? {
+                            ...pp,
+                            models: pp.models.filter((mm) => mm.id !== m.id),
+                          } : pp);
+                          await persist(next);
+                        }}
+                      >×</button>
+                    </Tip>
                   </div>
                 ))}
                 {p.models.length === 0 && <div className="text-[11px] text-gray-400">此供应商下暂无模型</div>}
@@ -167,9 +184,11 @@ export function ModelManagerDialog({
                     stream: true,
                   }],
                 } : pp);
-                await persist(next);
-                setQmModelId("");
-                showToast("success", "已添加");
+                const ok = await persist(next);
+                if (ok) {
+                  setQmModelId("");
+                  showToast("success", "已添加");
+                }
               }}
             >添加</button>
           </div>

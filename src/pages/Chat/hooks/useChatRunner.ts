@@ -1,4 +1,4 @@
-import { useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { showToast } from "@/components/ui";
 import { errMsg } from "@/utils/errMsg";
 import {
@@ -43,6 +43,22 @@ export function useChatRunner(deps: ChatRunnerDeps) {
   const depsRef = useRef(deps);
   depsRef.current = deps;
   const autoCompactingRef = useRef(false);
+  const [toolRunning, setToolRunning] = useState(false);
+  const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
+  const deletedSessionsRef = useRef<Set<string>>(new Set());
+  const stoppedRunTokenRef = useRef<number>(0);
+  const currentRunTokenRef = useRef<number>(0);
+
+  const markSessionDeleted = useCallback((sessionId: string) => {
+    deletedSessionsRef.current.add(sessionId);
+    stoppedRunTokenRef.current = currentRunTokenRef.current;
+  }, []);
+
+  const markCurrentRunStopped = useCallback(() => {
+    stoppedRunTokenRef.current = currentRunTokenRef.current;
+    setToolRunning(false);
+    setRunningSessionId(null);
+  }, []);
 
   function activeTools(session: ChatSession) {
     const { toolsEnabled, toolSchemas } = depsRef.current;
@@ -57,8 +73,7 @@ export function useChatRunner(deps: ChatRunnerDeps) {
   }
 
   async function activeMcpTools(session: ChatSession) {
-    const { toolsEnabled } = depsRef.current;
-    if (!toolsEnabled) return [];
+    // MCP 接口工具拥有独立的开关（session.useMcpGatewayTools），不应被本地沙箱 toolsEnabled 隐藏跳过
     if (session.useMcpGatewayTools === false) return [];
     try {
       return await buildMcpFunctionTools();
@@ -67,10 +82,6 @@ export function useChatRunner(deps: ChatRunnerDeps) {
     }
   }
 
-  /**
-   * 自动压缩：当未压缩的消息数超过阈值时，触发一次压缩并把版本号写回 session。
-   * 仅在非 streaming 场景调用；失败仅打 toast，不阻塞发送。
-   */
   async function maybeAutoCompact(session: ChatSession): Promise<ChatSession> {
     const { selected, setActiveSession, syncSummary } = depsRef.current;
     if (autoCompactingRef.current) return session;
@@ -112,7 +123,6 @@ export function useChatRunner(deps: ChatRunnerDeps) {
     }
   }
 
-  /** 扫最近一条 user 消息是否以 `[使用 NAME 工具]` 开头，若是返回工具名 */
   function detectForcedTool(session: ChatSession): string | null {
     const last = [...session.messages].reverse().find((m) => m.role === "user");
     if (!last) return null;
@@ -120,7 +130,7 @@ export function useChatRunner(deps: ChatRunnerDeps) {
     return m ? m[1] : null;
   }
 
-  async function runChatRequest(session: ChatSession, round: number = 0): Promise<void> {
+  async function runChatRequest(session: ChatSession, round: number = 0, existingToken?: number): Promise<void> {
     const {
       selected,
       toolSchemas,
@@ -135,18 +145,29 @@ export function useChatRunner(deps: ChatRunnerDeps) {
     } = depsRef.current;
     if (!selected) return;
     if (round >= MAX_TOOL_ROUNDS) {
+      setToolRunning(false);
+      setRunningSessionId(null);
       showToast("warning", `已达到最大工具循环轮次（${MAX_TOOL_ROUNDS}），请检查`);
       return;
     }
 
+    const runToken = existingToken ?? ++currentRunTokenRef.current;
+    const targetSessionId = session.id;
+    deletedSessionsRef.current.delete(targetSessionId);
+    setRunningSessionId(targetSessionId);
+
+    const isAborted = () =>
+      deletedSessionsRef.current.has(targetSessionId) || stoppedRunTokenRef.current >= runToken;
+
     if (round === 0) {
       session = await maybeAutoCompact(session);
+      if (isAborted()) {
+        setToolRunning(false);
+        setRunningSessionId(null);
+        return;
+      }
     }
 
-    // 锚定当前请求所属的会话 ID。流回调期间用户可能切换会话，
-    // 必须保证所有 setActiveSession / saveChatSession 都只针对这个会话。
-    const targetSessionId = session.id;
-    // 本地维护流过程中的最新 session 快照，避免依赖可能已切走的 activeSessionRef
     let workingSession: ChatSession = session;
 
     let compaction: { summary: string; sourceMessageCount: number; version: string } | undefined;
@@ -191,6 +212,12 @@ export function useChatRunner(deps: ChatRunnerDeps) {
       }
     }
 
+    if (isAborted()) {
+      setToolRunning(false);
+      setRunningSessionId(null);
+      return;
+    }
+
     try {
       await startStream(
         {
@@ -218,8 +245,9 @@ export function useChatRunner(deps: ChatRunnerDeps) {
           toolChoice,
         },
         {
+          sessionId: targetSessionId,
           onDelta: (full, thinking) => {
-            // 基于 workingSession 计算新消息，UI 仅在当前还在该会话时同步
+            if (isAborted()) return;
             const messages = [...workingSession.messages];
             const last = messages[messages.length - 1];
             if (last?.role === "assistant" && !last.toolCalls) {
@@ -239,10 +267,57 @@ export function useChatRunner(deps: ChatRunnerDeps) {
           },
           onThinking: () => {},
           onToolCallDelta: () => {},
-          onDone: async (finalContent, finalThinking, toolCalls, finishReason) => {
+          onCancel: async (partialContent, partialThinking) => {
+            // 若会话已被删除，绝不写回（防止删后复活）
+            if (deletedSessionsRef.current.has(targetSessionId)) {
+              setToolRunning(false);
+              setRunningSessionId(null);
+              return;
+            }
+            if (partialContent || partialThinking) {
+              const messages = [...workingSession.messages];
+              const last = messages[messages.length - 1];
+              if (last?.role === "assistant" && !last.toolCalls) {
+                messages[messages.length - 1] = {
+                  ...last,
+                  content: partialContent,
+                  thinkingContent: partialThinking || last.thinkingContent,
+                };
+              } else {
+                messages.push(
+                  makeMessage("assistant", partialContent, {
+                    thinkingContent: partialThinking || undefined,
+                  }),
+                );
+              }
+              const toSave: ChatSession = { ...workingSession, messages };
+              try {
+                const saved = await saveChatSession(toSave);
+                workingSession = saved;
+                if (activeSessionRef.current?.id === targetSessionId) {
+                  setActiveSession(saved);
+                }
+                syncSummary(saved);
+              } catch {
+                /* ignore */
+              }
+            }
+            setToolRunning(false);
+            setRunningSessionId(null);
+          },
+          onDone: async (finalContent, finalThinking, toolCalls, finishReason, usage) => {
+            if (deletedSessionsRef.current.has(targetSessionId)) {
+              setToolRunning(false);
+              setRunningSessionId(null);
+              return;
+            }
             const assistantMsg: ChatMessage = makeMessage("assistant", finalContent, {
               thinkingContent: finalThinking || undefined,
-              toolCalls: toolCalls.length > 0 ? toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments })) : undefined,
+              tokens: usage?.totalTokens,
+              toolCalls:
+                toolCalls.length > 0
+                  ? toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }))
+                  : undefined,
             });
             const lastIdx = workingSession.messages.length - 1;
             const last = workingSession.messages[lastIdx];
@@ -266,34 +341,63 @@ export function useChatRunner(deps: ChatRunnerDeps) {
               }
               syncSummary(saved);
               updatedSession = saved;
-            } catch {
-              /* ignore */
+            } catch (err) {
+              showToast("error", "保存回复失败", errMsg(err, "请检查磁盘空间"));
             }
 
-            if (finishReason === "tool_calls" && toolCalls.length > 0) {
-              await executeAndContinue(updatedSession, toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments })), round);
+            if (finishReason === "tool_calls" && toolCalls.length > 0 && !isAborted()) {
+              setToolRunning(true);
+              try {
+                await executeAndContinue(
+                  updatedSession,
+                  toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments })),
+                  round,
+                  runToken,
+                );
+              } finally {
+                setToolRunning(false);
+              }
+            } else {
+              setToolRunning(false);
+              setRunningSessionId(null);
             }
           },
           onError: (msg) => {
+            setToolRunning(false);
+            setRunningSessionId(null);
             showToast("error", msg);
           },
         },
       );
-    } catch {
-      showToast("error", "发送失败");
+    } catch (err) {
+      setToolRunning(false);
+      setRunningSessionId(null);
+      showToast("error", "发送失败", errMsg(err, "请检查模型配置或网络"));
     }
   }
 
-  async function executeAndContinue(sessionAfterAssistant: ChatSession, calls: ToolCall[], round: number) {
+  async function executeAndContinue(
+    sessionAfterAssistant: ChatSession,
+    calls: ToolCall[],
+    round: number,
+    runToken: number,
+  ) {
     const { toolSchemas, activeSessionRef, setActiveSession, syncSummary, requestApproval } = depsRef.current;
     let session = sessionAfterAssistant;
     const targetSessionId = session.id;
     let allowedTools = new Set<string>(session.allowedTools ?? []);
     const localToolNames = new Set(toolSchemas.map((t) => t.name));
 
-    for (const call of calls) {
-      const isLocalTool = localToolNames.has(call.name);
+    const isAborted = () =>
+      deletedSessionsRef.current.has(targetSessionId) || stoppedRunTokenRef.current >= runToken;
 
+    for (const call of calls) {
+      if (isAborted()) {
+        setRunningSessionId(null);
+        return;
+      }
+
+      const isLocalTool = localToolNames.has(call.name);
       let resultContent: string;
       let toolExtra: Partial<ChatMessage> = {
         toolCallId: call.id,
@@ -306,6 +410,10 @@ export function useChatRunner(deps: ChatRunnerDeps) {
           approved = "once";
         } else {
           approved = await requestApproval(call);
+        }
+        if (isAborted()) {
+          setRunningSessionId(null);
+          return;
         }
         if (approved === "always") {
           allowedTools.add(call.name);
@@ -361,6 +469,11 @@ export function useChatRunner(deps: ChatRunnerDeps) {
         }
       }
 
+      if (isAborted()) {
+        setRunningSessionId(null);
+        return;
+      }
+
       const toolMessage: ChatMessage = makeMessage("tool", resultContent, toolExtra);
       session = { ...session, messages: [...session.messages, toolMessage] };
       try {
@@ -375,8 +488,12 @@ export function useChatRunner(deps: ChatRunnerDeps) {
       }
     }
 
-    await runChatRequest(session, round + 1);
+    if (isAborted()) {
+      setRunningSessionId(null);
+      return;
+    }
+    await runChatRequest(session, round + 1, runToken);
   }
 
-  return { runChatRequest };
+  return { runChatRequest, toolRunning, runningSessionId, markSessionDeleted, markCurrentRunStopped };
 }

@@ -1,5 +1,6 @@
 // 全局记忆编辑器（MEMORY.md）
 
+import { useEffect } from "react";
 import { Brain } from "lucide-react";
 import { showToast } from "@/components/ui";
 import { saveGlobalMemory } from "@/services/chat";
@@ -19,11 +20,25 @@ export function MemoryEditorDialog({
   onClose,
   onSaved,
 }: MemoryEditorDialogProps) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50">
-      <div className="bg-white rounded-lg w-[600px] max-w-[90vw] p-4 space-y-3">
+    <div
+      className="fixed inset-0 bg-black/40 flex items-center justify-center z-50"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="bg-white rounded-lg border border-gray-200 shadow-xl w-[600px] max-w-[90vw] p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div className="text-sm font-semibold flex items-center gap-2">
             <Brain size={14} /> 全局记忆（MEMORY.md）

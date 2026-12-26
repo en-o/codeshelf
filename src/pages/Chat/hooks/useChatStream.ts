@@ -15,6 +15,8 @@ export interface TokenUsage {
 }
 
 export interface StreamCallbacks {
+  /** 可选：该流所属的会话 ID，用于在切会话时隔离 UI 渲染 */
+  sessionId?: string;
   onDelta: (delta: string, thinkingSoFar: string) => void;
   onThinking: (delta: string) => void;
   /** 每次收到一个 tool_call_delta 就回调，附带当前累积的全部 tool_calls 快照 */
@@ -28,6 +30,8 @@ export interface StreamCallbacks {
     usage?: TokenUsage,
   ) => void;
   onError: (message: string) => void;
+  /** 主动调用 stop() 取消流时触发，携带已收到的部分内容，确保调用方的 Promise 必能 settle */
+  onCancel?: (partialContent: string, partialThinking: string) => void;
 }
 
 interface ToolCallDelta {
@@ -50,6 +54,7 @@ interface StreamEvent {
 
 export function useChatStream() {
   const [streaming, setStreaming] = useState(false);
+  const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null);
   const [thinkingBuffer, setThinkingBuffer] = useState("");
   const callbacksRef = useRef<StreamCallbacks | null>(null);
   const streamBufferRef = useRef("");
@@ -59,12 +64,6 @@ export function useChatStream() {
   const streamingRef = useRef(false);
 
   // 监听器**挂载时注册一次**，按 requestIdRef 过滤，而不是每次请求重建。
-  //
-  // 原来的写法是 `useEffect(..., [requestId])`：start() 里 setRequestId 之后立刻
-  // invoke 后端，而 effect 要等下一次渲染、`listen()` 本身还是异步的。
-  // 后端快速失败、非流式快速响应、本地模型秒回都可能抢在监听器注册之前到达，
-  // 结果是内容丢失、streaming 卡在 true、工具循环的 Promise 永不 resolve。
-  //
   // `listenerReady` 让 start() 能在 invoke 之前等监听器真正就位。
   const listenerReadyRef = useRef<Promise<void> | null>(null);
 
@@ -125,10 +124,13 @@ export function useChatStream() {
         dirtyDelta = false;
         dirtyThinking = false;
         pendingThinkingDelta = "";
-        cbs?.onError(payload.error);
-        setStreaming(false);
-        streamingRef.current = false;
+        callbacksRef.current = null;
         requestIdRef.current = null;
+        streamingRef.current = false;
+        setStreaming(false);
+        setStreamingSessionId(null);
+        setThinkingBuffer("");
+        cbs?.onError(payload.error);
         return;
       }
       if (payload.thinkingDelta) {
@@ -159,9 +161,12 @@ export function useChatStream() {
         const finalThinking = thinkingBufferRef.current;
         const finalCalls = toolCallsRef.current.filter((c) => c.id || c.name);
         const usage = payload.usage;
-        setStreaming(false);
-        streamingRef.current = false;
+        callbacksRef.current = null;
         requestIdRef.current = null;
+        streamingRef.current = false;
+        setStreaming(false);
+        setStreamingSessionId(null);
+        setThinkingBuffer("");
         cbs?.onDone(finalContent, finalThinking, finalCalls, payload.finishReason, usage);
       }
     }).then((fn) => {
@@ -194,13 +199,16 @@ export function useChatStream() {
     toolCallsRef.current = [];
     setThinkingBuffer("");
     setStreaming(true);
+    setStreamingSessionId(callbacks.sessionId ?? null);
     requestIdRef.current = id;
     try {
       // 先确保监听器就位，再发请求 —— 否则快速失败/快速响应会先到
       await listenerReadyRef.current;
       await chatStream({ ...request, requestId: id });
     } catch (err) {
+      callbacksRef.current = null;
       setStreaming(false);
+      setStreamingSessionId(null);
       streamingRef.current = false;
       requestIdRef.current = null;
       throw err;
@@ -210,23 +218,46 @@ export function useChatStream() {
 
   const stop = useCallback(async () => {
     const id = requestIdRef.current;
-    if (!id) return;
-    await chatCancel(id);
-    setStreaming(false);
-    streamingRef.current = false;
+    const cbs = callbacksRef.current;
+    const partialContent = streamBufferRef.current;
+    const partialThinking = thinkingBufferRef.current;
+    if (!id && !streamingRef.current) return;
+
+    // 同步清理所有 ref/state，避免取消过程中旧事件继续冲进来或重入
     requestIdRef.current = null;
+    callbacksRef.current = null;
+    streamingRef.current = false;
     streamBufferRef.current = "";
     thinkingBufferRef.current = "";
     toolCallsRef.current = [];
+    setStreaming(false);
+    setStreamingSessionId(null);
+    setThinkingBuffer("");
+
+    try {
+      if (id) await chatCancel(id);
+    } catch {
+      /* 忽略后端取消时的瞬态错误 */
+    }
+    // 通知调用方流已被取消，避免外层 Promise / runLock 永远挂死
+    cbs?.onCancel?.(partialContent, partialThinking);
   }, []);
 
   useEffect(() => {
     return () => {
       if (streamingRef.current && requestIdRef.current) {
-        chatCancel(requestIdRef.current).catch(() => {});
+        const id = requestIdRef.current;
+        const cbs = callbacksRef.current;
+        const partialContent = streamBufferRef.current;
+        const partialThinking = thinkingBufferRef.current;
+        requestIdRef.current = null;
+        callbacksRef.current = null;
+        streamingRef.current = false;
+        chatCancel(id).catch(() => {});
+        cbs?.onCancel?.(partialContent, partialThinking);
       }
     };
   }, []);
 
-  return { streaming, thinkingBuffer, start, stop };
+  return { streaming, streamingSessionId, thinkingBuffer, start, stop };
 }

@@ -61,8 +61,8 @@ function ArgsSection({ title, value }: { title: string; value: unknown }) {
   if (value === undefined || value === null) return null;
   return (
     <div className="space-y-0.5">
-      <div className="text-[10px] uppercase tracking-wide text-blue-500">{title}</div>
-      <pre className="font-mono text-[11px] whitespace-pre-wrap break-all text-blue-800 m-0">
+      <div className="text-[10px] uppercase tracking-wide text-blue-500 dark:text-blue-400">{title}</div>
+      <pre className="font-mono text-[11px] whitespace-pre-wrap break-all text-blue-900 dark:text-blue-200 m-0">
         {prettyJson(value)}
       </pre>
     </div>
@@ -84,24 +84,36 @@ export function ToolCallBubble({ toolCalls, endpointLookup }: ToolCallBubbleProp
             : tc.arguments
           : "";
         return (
-          <div key={tc.id} className="border border-blue-200 bg-blue-50 rounded-lg text-xs">
+          <div
+            key={tc.id}
+            className="border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950 rounded-lg text-xs"
+          >
             <button
-              className="w-full flex items-center gap-2 px-2 py-1.5"
+              className="w-full flex items-center gap-2 px-2 py-1.5 text-left"
               onClick={() => setExpanded((prev) => ({ ...prev, [tc.id]: !open }))}
             >
-              <ChevronRight size={12} className={`transition-transform ${open ? "rotate-90" : ""}`} />
-              <Wrench size={12} className="text-blue-500" />
+              <ChevronRight
+                size={12}
+                className={`transition-transform text-blue-500 shrink-0 ${open ? "rotate-90" : ""}`}
+              />
+              <Wrench size={12} className="text-blue-500 dark:text-blue-400 shrink-0" />
               {meta ? (
                 <>
-                  <span className="font-semibold text-blue-700 uppercase">{meta.method}</span>
-                  <span className="font-mono text-blue-700 truncate">{meta.url}</span>
-                  {meta.name && <span className="text-[10px] text-blue-400">（{meta.name}）</span>}
+                  <span className="font-semibold text-blue-700 dark:text-blue-300 uppercase shrink-0">
+                    {meta.method}
+                  </span>
+                  <span className="font-mono text-blue-700 dark:text-blue-300 truncate">{meta.url}</span>
+                  {meta.name && (
+                    <span className="text-[10px] text-blue-500 dark:text-blue-400 shrink-0">
+                      （{meta.name}）
+                    </span>
+                  )}
                 </>
               ) : (
-                <span className="font-mono text-blue-700">{tc.name || "(tool)"}</span>
+                <span className="font-mono text-blue-700 dark:text-blue-300">{tc.name || "(tool)"}</span>
               )}
               {!open && (
-                <span className="text-blue-400 truncate flex-1 text-left">{summary}</span>
+                <span className="text-blue-500 dark:text-blue-400 truncate flex-1 text-left">{summary}</span>
               )}
             </button>
             {open && (
@@ -113,7 +125,7 @@ export function ToolCallBubble({ toolCalls, endpointLookup }: ToolCallBubbleProp
                   <ArgsSection title="arguments" value={sections.others} />
                 )}
                 {sections.raw !== undefined && (
-                  <pre className="font-mono text-[11px] whitespace-pre-wrap break-all text-blue-800 m-0">
+                  <pre className="font-mono text-[11px] whitespace-pre-wrap break-all text-blue-900 dark:text-blue-200 m-0">
                     {prettyJson(sections.raw)}
                   </pre>
                 )}

@@ -129,7 +129,7 @@ export function ChatPage() {
     }
   }
 
-  const { streaming, thinkingBuffer, start: startStream, stop: stopStream } = useChatStream();
+  const { streaming, streamingSessionId, thinkingBuffer, start: startStream, stop: stopStream } = useChatStream();
 
   const endpointLookup = useMcpEndpointLookup();
   const confirmDialog = useConfirm();
@@ -191,7 +191,7 @@ export function ChatPage() {
     fn?.(decision);
   }
 
-  const { runChatRequest } = useChatRunner({
+  const { runChatRequest, toolRunning, runningSessionId, markSessionDeleted, markCurrentRunStopped } = useChatRunner({
     toolSchemas,
     toolsEnabled,
     globalMemory,
@@ -205,6 +205,10 @@ export function ChatPage() {
     startStream,
     requestApproval,
   });
+
+  const busy = streaming || toolRunning;
+  const activeStreaming = busy && runningSessionId === activeSession?.id;
+  const activeThinkingBuffer = streamingSessionId === activeSession?.id ? thinkingBuffer : "";
 
   // 加载会话列表
   useEffect(() => {
@@ -225,8 +229,9 @@ export function ChatPage() {
     load();
   }, []);
 
-  // 加载选中会话
+  // 加载选中会话（带竞态取消守卫，避免快速切换被慢响应覆盖）
   useEffect(() => {
+    let cancelled = false;
     async function load() {
       if (!activeSessionId) {
         setActiveSession(null);
@@ -235,14 +240,20 @@ export function ChatPage() {
       setSessionLoading(true);
       try {
         const session = await getChatSession(activeSessionId);
-        setActiveSession(session);
-      } catch {
-        setActiveSession(null);
+        if (!cancelled) setActiveSession(session);
+      } catch (err) {
+        if (!cancelled) {
+          setActiveSession(null);
+          showToast("error", "加载会话失败", errMsg(err, "请重试"));
+        }
       } finally {
-        setSessionLoading(false);
+        if (!cancelled) setSessionLoading(false);
       }
     }
     load();
+    return () => {
+      cancelled = true;
+    };
   }, [activeSessionId]);
 
   useEffect(() => {
@@ -326,17 +337,29 @@ export function ChatPage() {
       confirmLabel: "删除",
     });
     if (!ok) return;
+    // 若正在删除流式生成中的会话，先标记删除并中止流与审批，防止回调写回「复活」
+    markSessionDeleted(target.id);
+    if (runningSessionId === target.id) {
+      if (approvalResolverRef.current) {
+        handleApprovalDecision("reject");
+      }
+      await stopStream();
+      markCurrentRunStopped();
+    }
     try {
       await deleteChatSession(target.id);
-      setSessions((prev) => prev.filter((s) => s.id !== target.id));
+      let nextId: string | null = null;
+      setSessions((prev) => {
+        const remaining = prev.filter((s) => s.id !== target.id);
+        nextId = remaining[0]?.id ?? null;
+        return remaining;
+      });
       if (activeSessionId === target.id) {
-        const remaining = sessions.filter((s) => s.id !== target.id);
-        const nextId = remaining[0]?.id ?? null;
         setActiveSessionId(nextId);
         if (!nextId) setActiveSession(null);
       }
-    } catch {
-      showToast("error", "删除失败");
+    } catch (err) {
+      showToast("error", "删除失败", errMsg(err, "请重试"));
     }
   }
 
@@ -445,7 +468,7 @@ export function ChatPage() {
   }
 
   async function handleSend() {
-    if (!activeSession || !selected || streaming) return;
+    if (!activeSession || !selected || busy) return;
     if (!input.trim() && pendingAttachments.length === 0) return;
     await withSendLock(async () => {
       const content = input.trim();
@@ -476,21 +499,17 @@ export function ChatPage() {
   }
 
   async function handleStop() {
-    await stopStream();
-    const session = activeSessionRef.current;
-    if (session && session.messages.length > 0) {
-      try {
-        const saved = await saveChatSession(session);
-        setActiveSession(saved);
-        syncSummary(saved);
-      } catch {
-        /* ignore */
-      }
+    // 若正在等待工具审批，先拒绝以解除挂起的 Promise
+    if (approvalResolverRef.current) {
+      handleApprovalDecision("reject");
     }
+    markCurrentRunStopped();
+    // stopStream 会触发 useChatRunner.onCancel，将已生成的部分内容保存到正确的原会话
+    await stopStream();
   }
 
   async function handleDeleteMessage(msg: ChatMessage) {
-    if (!activeSession || streaming) return;
+    if (!activeSession || busy) return;
     const updated: ChatSession = {
       ...activeSession,
       messages: activeSession.messages.filter((m) => m.id !== msg.id),
@@ -521,68 +540,103 @@ export function ChatPage() {
   }
 
   async function handleEditUserMessage(msg: ChatMessage, newContent: string) {
-    if (!activeSession || !selected || streaming) return;
+    if (!activeSession || !selected || busy) return;
     const idx = activeSession.messages.findIndex((m) => m.id === msg.id);
     if (idx < 0) return;
     await withSendLock(async () => {
-      const appended = makeMessage("user", newContent, {
-        attachments: msg.attachments,
-      });
-      const nextSession: ChatSession = {
-        ...activeSession,
-        messages: [...activeSession.messages, appended],
-      };
-      const saved = await persistSession(nextSession);
-      await runChatRequest(saved);
+      setLoading(true);
+      try {
+        const [mentions, urls] = await Promise.all([
+          resolveMentions(newContent, activeSession.allowedCwd),
+          resolveUrls(newContent, activeSession.id),
+        ]);
+        mentionContextRef.current = [mentions, urls].filter((s) => s.trim()).join("\n\n---\n\n");
+        const appended = makeMessage("user", newContent, {
+          attachments: msg.attachments,
+          edited: true,
+        });
+        const nextSession: ChatSession = {
+          ...activeSession,
+          providerId: selected.providerId,
+          modelId: selected.modelId,
+          messages: [...activeSession.messages, appended],
+        };
+        const saved = await persistSession(nextSession);
+        await runChatRequest(saved);
+      } finally {
+        setLoading(false);
+      }
     });
   }
 
   async function handleRegenerateAssistant(msg: ChatMessage) {
-    if (!activeSession || !selected || streaming) return;
+    if (!activeSession || !selected || busy) return;
     const idx = activeSession.messages.findIndex((m) => m.id === msg.id);
     if (idx < 0) return;
     const prevUser = [...activeSession.messages.slice(0, idx)].reverse().find((m) => m.role === "user");
     if (!prevUser) return;
     await withSendLock(async () => {
-      const appended = makeMessage("user", prevUser.content, {
-        attachments: prevUser.attachments,
-      });
-      const nextSession: ChatSession = {
-        ...activeSession,
-        messages: [...activeSession.messages, appended],
-      };
-      const saved = await persistSession(nextSession);
-      await runChatRequest(saved);
+      setLoading(true);
+      try {
+        const appended = makeMessage("user", prevUser.content, {
+          attachments: prevUser.attachments,
+        });
+        const nextSession: ChatSession = {
+          ...activeSession,
+          providerId: selected.providerId,
+          modelId: selected.modelId,
+          messages: [...activeSession.messages, appended],
+        };
+        const saved = await persistSession(nextSession);
+        await runChatRequest(saved);
+      } finally {
+        setLoading(false);
+      }
     });
   }
 
   async function handleRetryUserMessage(msg: ChatMessage) {
-    if (!activeSession || !selected || streaming) return;
+    if (!activeSession || !selected || busy) return;
     if (msg.role !== "user") return;
     const idx = activeSession.messages.findIndex((m) => m.id === msg.id);
     if (idx < 0) return;
     await withSendLock(async () => {
-      const appended = makeMessage("user", msg.content, {
-        attachments: msg.attachments,
-      });
-      const nextSession: ChatSession = {
-        ...activeSession,
-        messages: [...activeSession.messages, appended],
-      };
-      const saved = await persistSession(nextSession);
-      await runChatRequest(saved);
+      setLoading(true);
+      try {
+        const appended = makeMessage("user", msg.content, {
+          attachments: msg.attachments,
+        });
+        const nextSession: ChatSession = {
+          ...activeSession,
+          providerId: selected.providerId,
+          modelId: selected.modelId,
+          messages: [...activeSession.messages, appended],
+        };
+        const saved = await persistSession(nextSession);
+        await runChatRequest(saved);
+      } finally {
+        setLoading(false);
+      }
     });
   }
 
   async function handleClearMessages() {
-    if (!activeSession) return;
+    if (!activeSession || busy) return;
+    if (activeSession.messages.length === 0) return;
+    const ok = await confirmDialog({
+      title: "清空当前会话消息？",
+      description: `将清除「${activeSession.title}」中的 ${activeSession.messages.length} 条消息，此操作不可撤销。`,
+      variant: "danger",
+      confirmLabel: "清空",
+    });
+    if (!ok) return;
     const cleared: ChatSession = { ...activeSession, messages: [] };
     await persistSession(cleared);
     showToast("success", "已清空当前会话");
   }
 
   async function handleCompact() {
-    if (!activeSession || !selected || streaming) return;
+    if (!activeSession || !selected || busy) return;
     if (activeSession.messages.length < 6) {
       showToast("warning", "消息太少，无需压缩");
       return;
@@ -704,7 +758,7 @@ export function ChatPage() {
         modelOptions={modelOptions}
         defaultKey={defaultKey}
         effectiveKey={effectiveKey}
-        streaming={streaming}
+        streaming={busy}
         loading={loading}
         toolsEnabled={toolsEnabled}
         toolSchemas={toolSchemas}
@@ -780,9 +834,10 @@ export function ChatPage() {
                 </div>
               )}
               <MessageList
+                sessionId={activeSession.id}
                 messages={activeSession.messages}
-                streaming={streaming}
-                thinkingBuffer={thinkingBuffer}
+                streaming={activeStreaming}
+                thinkingBuffer={activeThinkingBuffer}
                 onCopy={handleCopyMessage}
                 onEditUser={handleEditUserMessage}
                 onRegenerateAssistant={handleRegenerateAssistant}
@@ -796,8 +851,9 @@ export function ChatPage() {
                 onSend={handleSend}
                 onStop={handleStop}
                 onSlashCommand={handleSlashCommand}
-                streaming={streaming}
+                streaming={busy}
                 disabled={loading}
+                hasAttachments={pendingAttachments.length > 0}
                 userHistory={userHistory}
                 mentionRoot={activeSession.allowedCwd ?? null}
                 onImagePaste={(dataUrl) =>

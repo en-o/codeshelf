@@ -28,7 +28,7 @@ export function SlashCommandMenu({ commands, highlightedIndex, onSelect, onHover
         <div
           id={`slash-cmd-${idx}`}
           key={cmd.id}
-          className={`flex flex-col gap-0.5 px-3 py-2 cursor-pointer ${idx === highlightedIndex ? "bg-blue-50" : "hover:bg-gray-50"}`}
+          className={`flex flex-col gap-0.5 px-3 py-2 cursor-pointer ${idx === highlightedIndex ? "bg-blue-50 dark:bg-blue-950" : "hover:bg-gray-50 dark:hover:bg-slate-800"}`}
           onMouseEnter={() => onHover(idx)}
           onMouseDown={(e) => {
             e.preventDefault();

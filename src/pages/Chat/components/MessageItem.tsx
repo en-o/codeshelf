@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { FileText, Loader2 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/project/MarkdownRenderer";
 import type { ChatMessage } from "@/types";
 import { MessageActions } from "./MessageActions";
@@ -29,47 +29,45 @@ function statusTone(status?: number): {
 } {
   if (!status) {
     return {
-      bg: "bg-slate-50",
-      border: "border-slate-200",
-      text: "text-slate-800",
-      badge: "bg-slate-200 text-slate-700",
+      bg: "bg-slate-50 dark:bg-slate-800",
+      border: "border-slate-200 dark:border-slate-700",
+      text: "text-slate-800 dark:text-slate-200",
+      badge: "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200",
     };
   }
   if (status >= 200 && status < 300) {
     return {
-      bg: "bg-emerald-50",
-      border: "border-emerald-200",
-      text: "text-emerald-800",
-      badge: "bg-emerald-200 text-emerald-800",
+      bg: "bg-emerald-50 dark:bg-emerald-950",
+      border: "border-emerald-200 dark:border-emerald-800",
+      text: "text-emerald-800 dark:text-emerald-200",
+      badge: "bg-emerald-200 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200",
     };
   }
   if (status >= 400 && status < 500) {
     return {
-      bg: "bg-amber-50",
-      border: "border-amber-200",
-      text: "text-amber-800",
-      badge: "bg-amber-200 text-amber-800",
+      bg: "bg-amber-50 dark:bg-amber-950",
+      border: "border-amber-200 dark:border-amber-800",
+      text: "text-amber-800 dark:text-amber-200",
+      badge: "bg-amber-200 dark:bg-amber-900 text-amber-800 dark:text-amber-200",
     };
   }
   if (status >= 500) {
     return {
-      bg: "bg-rose-50",
-      border: "border-rose-200",
-      text: "text-rose-800",
-      badge: "bg-rose-200 text-rose-800",
+      bg: "bg-rose-50 dark:bg-rose-950",
+      border: "border-rose-200 dark:border-rose-800",
+      text: "text-rose-800 dark:text-rose-200",
+      badge: "bg-rose-200 dark:bg-rose-900 text-rose-800 dark:text-rose-200",
     };
   }
   return {
-    bg: "bg-slate-50",
-    border: "border-slate-200",
-    text: "text-slate-800",
-    badge: "bg-slate-200 text-slate-700",
+    bg: "bg-slate-50 dark:bg-slate-800",
+    border: "border-slate-200 dark:border-slate-700",
+    text: "text-slate-800 dark:text-slate-200",
+    badge: "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200",
   };
 }
 
 function prettyBody(content: string): string {
-  // 旧消息 content 形如 "HTTP 200\n\n<body>"；新消息 content 同样格式，但有独立字段。
-  // 这里统一尝试剥掉 "HTTP xxx\n\n" 前缀再 pretty。
   let body = content;
   const match = /^HTTP\s+\d+\s*\n\n?/.exec(content);
   if (match) body = content.slice(match[0].length);
@@ -97,7 +95,6 @@ export const MessageItem = memo(function MessageItem({
   const [thinkingOpen, setThinkingOpen] = useState(streamingThisMessage);
   const [toolResultOpen, setToolResultOpen] = useState(false);
 
-  // 仅当用户展开工具结果 <details> 时才执行 JSON 格式化，避免流式期间反复 parse 所有折叠的历史工具输出
   const formattedToolBody = useMemo(
     () => (message.role === "tool" && toolResultOpen ? prettyBody(message.content) : ""),
     [message.role, message.content, toolResultOpen],
@@ -126,6 +123,7 @@ export const MessageItem = memo(function MessageItem({
   }
 
   function handleEditKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       commitEdit();
@@ -139,8 +137,8 @@ export const MessageItem = memo(function MessageItem({
   if (message.role === "system") {
     return (
       <div className="flex justify-center">
-        <div className="max-w-[85%] text-xs text-gray-500 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-          <div className="font-semibold text-amber-700 mb-1">system</div>
+        <div className="max-w-[85%] text-xs text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+          <div className="font-semibold text-amber-700 dark:text-amber-300 mb-1">system</div>
           <div className="whitespace-pre-wrap">{message.content}</div>
         </div>
       </div>
@@ -149,7 +147,6 @@ export const MessageItem = memo(function MessageItem({
 
   // 工具结果消息单独样式
   if (message.role === "tool") {
-    // METHOD/URL：优先消息自带字段，缺省时回退 endpointLookup(toolName)
     const looked =
       !message.toolMethod && !message.toolUrl && message.toolName
         ? endpointLookup?.(message.toolName) ?? null
@@ -157,11 +154,10 @@ export const MessageItem = memo(function MessageItem({
     const method = message.toolMethod ?? looked?.method;
     const url = message.toolUrl ?? looked?.url;
 
-    // "调用中…"占位（并行工具调用进行中）
     if (message.toolPending) {
       return (
         <div className="group flex items-start gap-2 justify-start">
-          <div className="max-w-[75%] min-w-0 rounded-2xl px-3 py-2 border text-xs bg-slate-50 border-slate-200 text-slate-600">
+          <div className="max-w-[75%] min-w-0 rounded-2xl px-3 py-2 border text-xs bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
             <div className="flex items-center gap-2 flex-wrap">
               <Loader2 size={12} className="animate-spin shrink-0 text-slate-400" />
               {method && <span className="font-semibold uppercase shrink-0">{method}</span>}
@@ -235,8 +231,8 @@ export const MessageItem = memo(function MessageItem({
   if (message.error) {
     return (
       <div className="group flex items-start gap-2 justify-start">
-        <div className="max-w-[75%] min-w-0 rounded-2xl px-4 py-3 border bg-rose-50 border-rose-200 text-rose-800">
-          <div className="text-[11px] mb-1 flex items-center gap-2 text-rose-500">
+        <div className="max-w-[75%] min-w-0 rounded-2xl px-4 py-3 border bg-rose-50 dark:bg-rose-950 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200">
+          <div className="text-[11px] mb-1 flex items-center gap-2 text-rose-600 dark:text-rose-400">
             <span className="font-semibold">⚠ 出错了</span>
             <span title={formatAbsoluteTime(message.createdAt)}>{formatRelativeTime(message.createdAt)}</span>
           </div>
@@ -263,6 +259,13 @@ export const MessageItem = memo(function MessageItem({
       </div>
     );
   }
+
+  const imageAttachments = message.attachments?.filter(
+    (a): a is { kind: "image"; dataUrl: string; name?: string } => a.kind === "image",
+  ) ?? [];
+  const textAttachments = message.attachments?.filter(
+    (a): a is { kind: "text"; name: string; content: string } => a.kind === "text",
+  ) ?? [];
 
   return (
     <div className={`group flex items-start gap-2 ${isUser ? "justify-end" : "justify-start"}`}>
@@ -303,7 +306,7 @@ export const MessageItem = memo(function MessageItem({
 
         {!isUser && message.thinkingContent && (
           <details
-            className="mb-2 p-2 text-xs text-purple-600 bg-purple-50 rounded-lg"
+            className="mb-2 p-2 text-xs text-purple-700 dark:text-purple-200 bg-purple-50 dark:bg-purple-950 border border-purple-200 dark:border-purple-800 rounded-lg"
             open={thinkingOpen}
             onToggle={(e) => setThinkingOpen((e.target as HTMLDetailsElement).open)}
           >
@@ -316,7 +319,7 @@ export const MessageItem = memo(function MessageItem({
           <div className="space-y-2">
             <textarea
               autoFocus
-              className="w-full bg-white/20 rounded-lg p-2 text-sm text-white placeholder-blue-100 outline-none"
+              className="w-full bg-white/20 dark:bg-black/20 rounded-lg p-2 text-sm text-white placeholder-blue-100 outline-none"
               rows={Math.min(10, Math.max(3, editValue.split("\n").length))}
               value={editValue}
               onChange={(e) => setEditValue(e.target.value)}
@@ -326,28 +329,45 @@ export const MessageItem = memo(function MessageItem({
               <button className="px-2 py-0.5 rounded bg-white/20 text-white" onClick={cancelEdit}>
                 取消 (Esc)
               </button>
-              <button className="px-2 py-0.5 rounded bg-white text-blue-500" onClick={commitEdit}>
+              <button
+                className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-300 font-medium"
+                onClick={commitEdit}
+              >
                 保存并重发 (Enter)
               </button>
             </div>
           </div>
         ) : isUser ? (
           <>
-            {message.attachments?.some((a) => a.kind === "image") && (
+            {imageAttachments.length > 0 && (
               <div className="flex gap-2 flex-wrap mb-2">
-                {message.attachments
-                  .filter((a): a is { kind: "image"; dataUrl: string; name?: string } => a.kind === "image")
-                  .map((a, idx) => (
-                    <img
-                      key={idx}
-                      src={a.dataUrl}
-                      alt={a.name ?? ""}
-                      className="max-w-[200px] max-h-[200px] rounded border border-white/30"
-                    />
-                  ))}
+                {imageAttachments.map((a, idx) => (
+                  <img
+                    key={idx}
+                    src={a.dataUrl}
+                    alt={a.name ?? ""}
+                    className="max-w-[200px] max-h-[200px] rounded border border-white/30"
+                  />
+                ))}
               </div>
             )}
-            <div className="text-sm whitespace-pre-wrap leading-relaxed">{message.content}</div>
+            {textAttachments.length > 0 && (
+              <div className="flex gap-1.5 flex-wrap mb-2">
+                {textAttachments.map((a, idx) => (
+                  <span
+                    key={idx}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/20 text-white text-[11px] max-w-[200px]"
+                    title={a.name}
+                  >
+                    <FileText size={11} className="shrink-0" />
+                    <span className="truncate">{a.name}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+            {message.content && (
+              <div className="text-sm whitespace-pre-wrap leading-relaxed">{message.content}</div>
+            )}
           </>
         ) : (
           <>

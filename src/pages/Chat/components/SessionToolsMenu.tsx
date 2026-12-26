@@ -1,5 +1,6 @@
-import { Brain, ListChecks, Settings } from "lucide-react";
+import { Brain, FolderOpen, ListChecks, Settings } from "lucide-react";
 import { showToast } from "@/components/ui";
+import { errMsg } from "@/utils/errMsg";
 import type { Project } from "@/types";
 import type { ChatSession } from "@/types";
 import type { ToolSchema } from "@/services/chat";
@@ -41,6 +42,19 @@ export function SessionToolsMenu({
   onOpenConfig,
   onClose,
 }: SessionToolsMenuProps) {
+  async function safePersist(next: ChatSession, successMsg?: string) {
+    try {
+      await onPersistSession(next);
+      if (successMsg) showToast("success", successMsg);
+    } catch (err) {
+      showToast("error", "保存会话配置失败", errMsg(err, "请重试"));
+    }
+  }
+
+  const isCustomCwd = Boolean(
+    session.allowedCwd && !projects.some((p) => p.path === session.allowedCwd),
+  );
+
   return (
     <>
       <div className="fixed inset-0 z-40" onClick={onClose} />
@@ -56,7 +70,7 @@ export function SessionToolsMenu({
                 onChange={(e) => onSetToolsEnabled(e.target.checked)}
                 disabled={streaming}
               />
-              <span className={toolsEnabled ? "text-blue-600" : "text-gray-500"}>
+              <span className={toolsEnabled ? "text-blue-600 dark:text-blue-400" : "text-gray-500"}>
                 {toolsEnabled ? "已启用" : "未启用"}
               </span>
             </label>
@@ -66,7 +80,7 @@ export function SessionToolsMenu({
               {toolSchemas.map((t) => {
                 const enabled = (session.enabledTools ?? toolSchemas.map((x) => x.name)).includes(t.name);
                 return (
-                  <label key={t.name} className="flex items-start gap-2 cursor-pointer hover:bg-gray-50 p-1 rounded">
+                  <label key={t.name} className="flex items-start gap-2 cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-800 p-1 rounded">
                     <input
                       type="checkbox"
                       className="mt-0.5"
@@ -75,7 +89,7 @@ export function SessionToolsMenu({
                         const current = new Set(session.enabledTools ?? toolSchemas.map((x) => x.name));
                         if (e.target.checked) current.add(t.name);
                         else current.delete(t.name);
-                        await onPersistSession({ ...session, enabledTools: Array.from(current) });
+                        await safePersist({ ...session, enabledTools: Array.from(current) });
                       }}
                       disabled={streaming}
                     />
@@ -99,11 +113,11 @@ export function SessionToolsMenu({
                 type="checkbox"
                 checked={session.useMcpGatewayTools !== false}
                 onChange={async (e) => {
-                  await onPersistSession({ ...session, useMcpGatewayTools: e.target.checked });
+                  await safePersist({ ...session, useMcpGatewayTools: e.target.checked });
                 }}
                 disabled={streaming}
               />
-              <span className={session.useMcpGatewayTools !== false ? "text-blue-600" : "text-gray-500"}>
+              <span className={session.useMcpGatewayTools !== false ? "text-blue-600 dark:text-blue-400" : "text-gray-500"}>
                 {session.useMcpGatewayTools !== false ? "已启用" : "未启用"}
               </span>
             </label>
@@ -116,36 +130,50 @@ export function SessionToolsMenu({
         {/* 目录 */}
         <div>
           <div className="font-semibold text-gray-700 mb-1">📁 目录（选了才会把项目上下文注入 system）</div>
-          <select
-            className="w-full px-2 py-1 border border-gray-200 rounded"
-            value={
-              session.allowedCwd && projects.find((p) => p.path === session.allowedCwd)
-                ? `project:${session.allowedCwd}`
-                : session.allowedCwd ? "custom" : ""
-            }
-            onChange={async (e) => {
-              const v = e.target.value;
-              if (v === "") {
-                await onPersistSession({ ...session, allowedCwd: undefined });
-                return;
+          <div className="flex items-center gap-1.5">
+            <select
+              className="flex-1 min-w-0 px-2 py-1 border border-gray-200 rounded"
+              value={
+                session.allowedCwd && projects.find((p) => p.path === session.allowedCwd)
+                  ? `project:${session.allowedCwd}`
+                  : session.allowedCwd ? "custom" : ""
               }
-              if (v === "custom") { await onPickAllowedCwd(); return; }
-              if (v.startsWith("project:")) {
-                const path = v.slice("project:".length);
-                await onPersistSession({ ...session, allowedCwd: path });
-                showToast("success", "已绑定项目目录");
-              }
-            }}
-            disabled={streaming}
-          >
-            <option value="">未选（普通对话）</option>
-            {projects.length > 0 && (
-              <optgroup label="📚 书架项目">
-                {projects.map((p) => (<option key={p.id} value={`project:${p.path}`}>{p.name}</option>))}
-              </optgroup>
+              onChange={async (e) => {
+                const v = e.target.value;
+                if (v === "") {
+                  await safePersist({ ...session, allowedCwd: undefined });
+                  return;
+                }
+                if (v === "custom") { await onPickAllowedCwd(); return; }
+                if (v.startsWith("project:")) {
+                  const path = v.slice("project:".length);
+                  await safePersist({ ...session, allowedCwd: path }, "已绑定项目目录");
+                }
+              }}
+              disabled={streaming}
+            >
+              <option value="">未选（普通对话）</option>
+              {projects.length > 0 && (
+                <optgroup label="📚 书架项目">
+                  {projects.map((p) => (<option key={p.id} value={`project:${p.path}`}>{p.name}</option>))}
+                </optgroup>
+              )}
+              <option value="custom">
+                {isCustomCwd ? `自定义：${session.allowedCwd?.split(/[/\\]/).pop()}` : "自定义目录…"}
+              </option>
+            </select>
+            {isCustomCwd && (
+              <button
+                type="button"
+                disabled={streaming}
+                onClick={() => void onPickAllowedCwd()}
+                className="px-2 py-1 border border-gray-200 rounded hover:bg-gray-50 dark:hover:bg-slate-700 text-gray-600 flex items-center gap-1 shrink-0 disabled:opacity-50"
+                title="重新选择自定义目录"
+              >
+                <FolderOpen size={12} /> 更换
+              </button>
             )}
-            <option value="custom">自定义目录…</option>
-          </select>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2">

@@ -87,6 +87,15 @@ export function ToolPicker({
 
   const parsed = useMemo(() => (selected ? parseSchema(selected.parameters) : null), [selected]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !executing) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, executing, onClose]);
+
   if (!open) return null;
 
   function buildArguments(): { json: string; error: string | null } {
@@ -162,8 +171,13 @@ export function ToolPicker({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/30 flex items-center justify-center z-50">
-      <div className="bg-white rounded-lg w-[760px] max-w-[92vw] h-[72vh] flex overflow-hidden">
+    <div
+      className="fixed inset-0 bg-black/40 flex items-center justify-center z-50"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !executing) onClose();
+      }}
+    >
+      <div className="bg-white rounded-lg border border-gray-200 shadow-xl w-[760px] max-w-[92vw] h-[72vh] flex overflow-hidden">
         <div className="w-64 border-r border-gray-200 flex flex-col">
           <div className="px-3 py-2 border-b border-gray-200 flex items-center gap-2">
             <Wrench size={14} className="text-blue-500" />
@@ -181,10 +195,10 @@ export function ToolPicker({
             {filtered.map((s) => (
               <button
                 key={s.name}
-                className={`w-full text-left px-3 py-2 text-sm border-b border-gray-100 hover:bg-gray-50 ${selected?.name === s.name ? "bg-blue-50" : ""}`}
+                className={`w-full text-left px-3 py-2 text-sm border-b border-gray-100 hover:bg-gray-50 dark:hover:bg-slate-800 ${selected?.name === s.name ? "bg-blue-50 dark:bg-blue-950" : ""}`}
                 onClick={() => setSelected(s)}
               >
-                <div className="font-mono text-blue-700 text-xs">{s.name}</div>
+                <div className="font-mono text-blue-700 dark:text-blue-300 text-xs">{s.name}</div>
                 <div className="text-[11px] text-gray-500 truncate">{s.description}</div>
               </button>
             ))}
@@ -201,7 +215,7 @@ export function ToolPicker({
           {selected && parsed && (
             <>
               <div className="space-y-1">
-                <div className="font-mono font-semibold text-blue-700">{selected.name}</div>
+                <div className="font-mono font-semibold text-blue-700 dark:text-blue-300">{selected.name}</div>
                 <div className="text-xs text-gray-500">{selected.description}</div>
                 {selected.requiresCwd && !allowedCwd && (
                   <div className="text-[11px] text-amber-600">⚠ 该工具需要会话先设置 allowedCwd 目录</div>
@@ -280,7 +294,7 @@ export function ToolPicker({
               </div>
 
               {execError && (
-                <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded p-2">{execError}</div>
+                <div className="text-xs text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-800 rounded p-2">{execError}</div>
               )}
 
               <div className="flex justify-between items-center gap-2">

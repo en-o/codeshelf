@@ -13,6 +13,8 @@ interface ChatInputProps {
   onSlashCommand: (id: SlashCommandId) => void;
   streaming: boolean;
   disabled: boolean;
+  /** 是否已有待发送附件（允许纯附件发送） */
+  hasAttachments?: boolean;
   /** 用户历史消息（content），由父组件根据会话计算，最新在前 */
   userHistory: string[];
   /** 粘贴的图片 dataUrl 列表（来自 clipboard 图片） */
@@ -144,6 +146,7 @@ export function ChatInput({
   onSlashCommand,
   streaming,
   disabled,
+  hasAttachments = false,
   userHistory,
   onImagePaste,
   onFilesDropped,
@@ -250,7 +253,7 @@ export function ChatInput({
         setMentionHighlight((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
         return;
       }
-      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+      if (((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") && !e.nativeEvent.isComposing) {
         e.preventDefault();
         applyMention(mentionCandidates[mentionHighlight].path);
         return;
@@ -276,7 +279,7 @@ export function ChatInput({
         setHighlighted((i) => (i - 1 + filteredCommands.length) % filteredCommands.length);
         return;
       }
-      if (e.key === "Enter" && !e.shiftKey) {
+      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
         e.preventDefault();
         applySlash(filteredCommands[highlighted]);
         return;
@@ -300,8 +303,8 @@ export function ChatInput({
       return;
     }
 
-    // 历史回溯：只在 textarea 为空时
-    if (e.key === "ArrowUp" && !e.shiftKey && value === "" && userHistory.length > 0) {
+    // 历史回溯：输入框为空或已处于历史浏览态时支持连续 ↑/↓ 切换
+    if (e.key === "ArrowUp" && !e.shiftKey && (value === "" || historyIndex >= 0) && userHistory.length > 0) {
       e.preventDefault();
       const nextIdx = Math.min(historyIndex + 1, userHistory.length - 1);
       setHistoryIndex(nextIdx);
@@ -309,6 +312,7 @@ export function ChatInput({
       return;
     }
     if (e.key === "ArrowDown" && historyIndex >= 0) {
+      e.preventDefault();
       const nextIdx = historyIndex - 1;
       if (nextIdx < 0) {
         setHistoryIndex(-1);
@@ -327,7 +331,7 @@ export function ChatInput({
       applySlash(slash);
       return;
     }
-    if (!value.trim() || disabled || streaming) return;
+    if ((!value.trim() && !hasAttachments) || disabled || streaming) return;
     setHistoryIndex(-1);
     onSend();
   }
@@ -380,7 +384,10 @@ export function ChatInput({
         className="w-full border border-gray-200 rounded-lg p-3 text-sm resize-none leading-[22px]"
         rows={3}
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          if (historyIndex >= 0) setHistoryIndex(-1);
+          onChange(e.target.value);
+        }}
         onKeyDown={handleKeyDown}
         onPaste={(e) => {
           if (!onImagePaste) return;
@@ -392,11 +399,12 @@ export function ChatInput({
               const blob = item.getAsFile();
               if (!blob) continue;
               e.preventDefault();
-              const reader = new FileReader();
-              reader.onload = () => {
-                if (typeof reader.result === "string") onImagePaste(reader.result);
-              };
-              reader.readAsDataURL(blob);
+              // 统一走 readImageAsDataUrl，大于 1.5MB 的粘贴截图自动压缩，避免撑爆存储
+              readImageAsDataUrl(blob)
+                .then((dataUrl) => {
+                  if (dataUrl) onImagePaste(dataUrl);
+                })
+                .catch(() => {});
             }
           }
         }}
@@ -422,7 +430,7 @@ export function ChatInput({
               <div
                 key={e.path}
                 title={e.path}
-                className={`px-3 py-1.5 text-xs font-mono cursor-pointer flex items-center gap-2 min-w-0 ${i === mentionHighlight ? "bg-blue-50 text-blue-700" : "text-gray-700 hover:bg-gray-50"}`}
+                className={`px-3 py-1.5 text-xs font-mono cursor-pointer flex items-center gap-2 min-w-0 ${i === mentionHighlight ? "bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-200" : "text-gray-700 hover:bg-gray-50 dark:hover:bg-slate-800"}`}
                 onMouseEnter={() => setMentionHighlight(i)}
                 onMouseDown={(ev) => { ev.preventDefault(); applyMention(e.path); }}
               >
@@ -457,7 +465,7 @@ export function ChatInput({
             <button
               className="px-3 py-1.5 text-xs bg-blue-500 text-white rounded-lg flex items-center gap-1 disabled:opacity-60"
               onClick={handleSendClick}
-              disabled={disabled || !value.trim()}
+              disabled={disabled || (!value.trim() && !hasAttachments)}
             >
               <Send size={12} /> 发送
             </button>

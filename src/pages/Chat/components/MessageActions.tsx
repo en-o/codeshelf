@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Copy, Pencil, RefreshCw, Trash2, Check } from "lucide-react";
+import { Tip } from "@/components/ui";
 
 interface MessageActionsProps {
   role: "user" | "assistant" | "system";
@@ -12,7 +13,16 @@ interface MessageActionsProps {
   onDelete: () => void;
 }
 
-export function MessageActions({ role, canRegenerate, streaming, onCopy, onEdit, onRegenerate, onRetry, onDelete }: MessageActionsProps) {
+export function MessageActions({
+  role,
+  canRegenerate,
+  streaming,
+  onCopy,
+  onEdit,
+  onRegenerate,
+  onRetry,
+  onDelete,
+}: MessageActionsProps) {
   const [copied, setCopied] = useState(false);
 
   function handleCopy() {
@@ -23,32 +33,38 @@ export function MessageActions({ role, canRegenerate, streaming, onCopy, onEdit,
 
   return (
     <div className="flex items-center gap-1 text-gray-400">
-      <button
-        className="hover:text-blue-500 p-1"
-        title={copied ? "已复制" : "复制"}
-        onClick={handleCopy}
-      >
-        {copied ? <Check size={14} /> : <Copy size={14} />}
-      </button>
-      {role === "user" && onEdit && !streaming && (
-        <button className="hover:text-blue-500 p-1" title="编辑并重发" onClick={onEdit}>
-          <Pencil size={14} />
+      <Tip label={copied ? "已复制" : "复制内容"}>
+        <button className="hover:text-blue-500 p-1 rounded" onClick={handleCopy}>
+          {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
         </button>
+      </Tip>
+      {role === "user" && onEdit && !streaming && (
+        <Tip label="编辑并重发">
+          <button className="hover:text-blue-500 p-1 rounded" onClick={onEdit}>
+            <Pencil size={14} />
+          </button>
+        </Tip>
       )}
       {role === "user" && onRetry && !streaming && (
-        <button className="hover:text-blue-500 p-1" title="重新发送（保留原文）" onClick={onRetry}>
-          <RefreshCw size={14} />
-        </button>
+        <Tip label="重新发送（保留原文）">
+          <button className="hover:text-blue-500 p-1 rounded" onClick={onRetry}>
+            <RefreshCw size={14} />
+          </button>
+        </Tip>
       )}
       {role === "assistant" && canRegenerate && onRegenerate && !streaming && (
-        <button className="hover:text-blue-500 p-1" title="重新生成" onClick={onRegenerate}>
-          <RefreshCw size={14} />
-        </button>
+        <Tip label="重新生成回复">
+          <button className="hover:text-blue-500 p-1 rounded" onClick={onRegenerate}>
+            <RefreshCw size={14} />
+          </button>
+        </Tip>
       )}
       {!streaming && (
-        <button className="hover:text-red-500 p-1" title="删除此消息" onClick={onDelete}>
-          <Trash2 size={14} />
-        </button>
+        <Tip label="删除此消息">
+          <button className="hover:text-red-500 p-1 rounded" onClick={onDelete}>
+            <Trash2 size={14} />
+          </button>
+        </Tip>
       )}
     </div>
   );
