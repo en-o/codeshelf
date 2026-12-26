@@ -26,12 +26,6 @@ use tokio::task;
 
 use crate::storage::db::pool;
 
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
-
 // ============== 公开数据结构 ==============
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, specta::Type)]
