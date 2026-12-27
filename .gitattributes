@@ -3,6 +3,7 @@
 
 # Shell scripts must always use LF, even on Windows checkouts
 *.sh text eol=lf
+.githooks/* text eol=lf
 
 # Windows-only scripts stay CRLF
 *.bat text eol=crlf

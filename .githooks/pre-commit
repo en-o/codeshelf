@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# 只检查本次写入的文件。推送前由 pre-push 传入要复查的提交。
+set -euo pipefail
+export LC_ALL=C
+
+if [[ $# == 0 ]]; then
+    source_tree=--cached
+    changes=(diff --cached)
+else
+    source_tree=$1
+    changes=(diff-tree --root --no-commit-id -r -m "$1")
+fi
+
+git "${changes[@]}" --no-renames --diff-filter=AMT --name-only -z | (
+    paths=()
+    while IFS= read -r -d '' path; do paths+=("$path"); done
+    [[ ${#paths[@]} -gt 0 ]] || exit 0
+
+    # 强制暂存和已跟踪的本机配置也要检查。忽略个人的全局排除规则。
+    if git -c core.excludesFile=/dev/null check-ignore --no-index -- "${paths[@]}" >&2; then
+        echo '以上文件匹配仓库忽略规则，请勿提交本机数据或凭据。' >&2
+        exit 1
+    else
+        status=$?
+        [[ $status == 1 ]] || exit "$status"
+    fi
+
+    # 只输出文件名，避免把凭据抄到终端、日志或 GUI 的错误提示。
+    if matches=$(git --literal-pathspecs grep -a -l -E \
+        -e '^SQLite format 3' \
+        -e '-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----' \
+        -e '(^|[^[:alnum:]_])(cs_mcp_v1_[[:alnum:]_-]{43}_[[:alnum:]]{4}|sk-[[:alnum:]_-]{20,}|gh[pousr]_[[:alnum:]]{20,}|github_pat_[[:alnum:]_]{30,}|(AKIA|ASIA)[A-Z0-9]{16}|glpat-[[:alnum:]_-]{15,}|AIza[[:alnum:]_-]{30,})' \
+        -e 'eyJ[[:alnum:]_-]{10,}\.[[:alnum:]_-]{10,}\.[[:alnum:]_-]{8,}' \
+        -e "(^|[^[:alnum:]_-])(api[_-]?[Kk]ey|API[_-]?KEY|[aA]ccess[_-]?[Tt]oken|[pP]assword|[sS]ecret|PASSWORD|TOKEN|SECRET|_authToken|[A-Z0-9_]+_(API_KEY|PASSWORD|SECRET|AUTH_TOKEN|ACCESS_TOKEN))[\"' ]*[:=][[:space:]]*[\"'][[:alnum:]_+/=.!@%-]{12,}[\"']" \
+        -e '^[[:space:]]*(export[[:space:]]+)?[[:alnum:]_]*(API_KEY|TOKEN|PASSWORD|SECRET)=[[:alnum:]_+/=.!@%-]{12,}[[:space:]]*$' \
+        "$source_tree" -- "${paths[@]}"); then
+        printf '拒绝提交疑似凭据或数据库的文件：\n%s\n' "$matches" >&2
+        exit 1
+    else
+        status=$?
+        # git grep 仅在无匹配时返回 1，其他错误必须中止。
+        [ "$status" -eq 1 ] || exit "$status"
+    fi
+)
