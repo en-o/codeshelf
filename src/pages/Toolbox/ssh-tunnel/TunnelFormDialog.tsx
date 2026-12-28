@@ -7,8 +7,11 @@ interface TunnelFormDialogProps {
   editing: SshTunnel | null;
   formName: string;
   formLocalPort: string;
+  samePortName?: string;
   formRemoteHost: string;
   formRemotePort: string;
+  formRemoteTls: boolean;
+  formRemoteTlsSni: string;
   formSshHost: string;
   formSshPort: string;
   formSshUser: string;
@@ -27,6 +30,8 @@ interface TunnelFormDialogProps {
   onFormLocalPortChange: (v: string) => void;
   onFormRemoteHostChange: (v: string) => void;
   onFormRemotePortChange: (v: string) => void;
+  onFormRemoteTlsChange: (v: boolean) => void;
+  onFormRemoteTlsSniChange: (v: string) => void;
   onFormSshHostChange: (v: string) => void;
   onFormSshPortChange: (v: string) => void;
   onFormSshUserChange: (v: string) => void;
@@ -58,8 +63,11 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
     editing,
     formName,
     formLocalPort,
+    samePortName,
     formRemoteHost,
     formRemotePort,
+    formRemoteTls,
+    formRemoteTlsSni,
     formSshHost,
     formSshPort,
     formSshUser,
@@ -78,6 +86,8 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
     onFormLocalPortChange,
     onFormRemoteHostChange,
     onFormRemotePortChange,
+    onFormRemoteTlsChange,
+    onFormRemoteTlsSniChange,
     onFormSshHostChange,
     onFormSshPortChange,
     onFormSshUserChange,
@@ -164,6 +174,11 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
               onChange={(e) => onFormLocalPortChange(e.target.value)}
               placeholder="如: 16379"
             />
+            {samePortName && (
+              <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
+                「{samePortName}」也使用此端口。两条隧道无法同时启动。
+              </p>
+            )}
             <p className="text-xs text-gray-400 mt-1">
               {formExposeLan ? (
                 <>
@@ -196,7 +211,7 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
           <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-3">
             <p className="text-sm font-medium text-gray-500 mb-0.5">SSH 服务端映射目标</p>
             <p className="text-xs text-gray-400 mb-3">由 SSH 服务端去连接的地址与端口</p>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-[minmax(0,1fr)_7rem] gap-3">
               <div>
                 <label className="block text-sm font-medium text-gray-500 mb-2">目标主机</label>
                 <Input
@@ -221,9 +236,41 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
                 />
               </div>
             </div>
-            <p className="text-xs text-gray-400 mt-2">
-              通常 <code className="font-mono">127.0.0.1</code>（即服务器自身），也可填 SSH 服务器能访问到的其他 IP。
-            </p>
+            <label className="flex items-center gap-2 cursor-pointer mt-3">
+              <input
+                type="checkbox"
+                checked={formRemoteTls}
+                onChange={(e) => onFormRemoteTlsChange(e.target.checked)}
+                className="w-4 h-4 accent-emerald-500"
+              />
+              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">远端 TLS 加密</span>
+            </label>
+            {formRemoteTls ? (
+              <div className="mt-2 space-y-2">
+                <p className="text-xs leading-5 text-gray-500 dark:text-gray-400">
+                  适用于 AWS Valkey 等连接后直接握手的服务。由隧道校验证书，本地客户端请关闭 SSL/TLS。
+                </p>
+                <Input
+                  label="TLS 服务器名（SNI，可选）"
+                  aria-label="TLS 服务器名"
+                  value={formRemoteTlsSni}
+                  onChange={(e) => onFormRemoteTlsSniChange(e.target.value)}
+                  placeholder={formRemoteHost.trim() || "默认使用目标主机"}
+                />
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  留空使用目标主机。若目标为 IP，填入证书对应的域名。
+                </p>
+                {formExposeLan && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    局域网设备到本机的流量仍为明文，建议关闭局域网开放。
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-gray-400 mt-1">
+                默认透传 TCP。客户端已开启 SSL/TLS 时，请保持此项关闭。
+              </p>
+            )}
           </div>
 
           <div className="border-t border-gray-200 dark:border-gray-700 pt-4">

@@ -1,4 +1,4 @@
-// 端口连通性测试命令：
+// SSH 隧道沿实际转发路径探测。独立的本地端口命令保留原有行为：
 //   - macOS / Linux: `nc -z -w 2 127.0.0.1 <port>` （-v 走 stderr，便于复刻 issue 里的输出）
 //   - Windows: PowerShell `Test-NetConnection -ComputerName ... -Port ...`
 //   - 命令缺失时回退到原生 TCP connect，行为一致
@@ -14,7 +14,11 @@ use tokio::process::Command;
 use tokio::time::{timeout, Duration};
 
 use super::super::TestPortResult;
-use super::{ensure_tunnels_loaded, SSH_TUNNELS};
+use super::runtime::CONNECT_TIMEOUT;
+use super::{ensure_tunnels_loaded, SshTunnelController, SSH_CONTROLLERS, SSH_TUNNELS};
+use std::net::{Ipv4Addr, SocketAddr};
+use tokio::net::TcpSocket;
+use tokio::sync::oneshot;
 
 const TEST_HOST: &str = "127.0.0.1";
 const TEST_TIMEOUT_SECS: u64 = 3;
@@ -23,17 +27,101 @@ const TEST_TIMEOUT_SECS: u64 = 3;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+// 用本机预绑定的临时源端口匹配这一次 accept。只开一条真实通道，不发送探测标记，
+// 不会让正常客户端的并发连接或同端口的其他服务误报成功。
+pub(super) struct PendingProbe {
+    peer: SocketAddr,
+    tx: oneshot::Sender<(bool, String)>,
+    pub output: String,
+}
+
+impl PendingProbe {
+    pub fn finish(mut self, result: AppResult<()>) {
+        if let Err(e) = &result {
+            self.output.push_str(&e.to_string());
+        }
+        let _ = self.tx.send((result.is_ok(), self.output));
+    }
+}
+
+impl SshTunnelController {
+    pub(super) async fn take_probe(&self, peer: SocketAddr) -> Option<PendingProbe> {
+        let mut pending = self.pending_probe.lock().await;
+        if pending
+            .as_ref()
+            .is_some_and(|p| p.peer == peer && !p.tx.is_closed())
+        {
+            pending.take()
+        } else {
+            None
+        }
+    }
+
+    pub(super) async fn probe(&self, port: u16, output: &mut String) -> AppResult<bool> {
+        let socket = TcpSocket::new_v4()?;
+        socket.bind((Ipv4Addr::LOCALHOST, 0).into())?;
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.pending_probe.lock().await;
+            if pending.as_ref().is_some_and(|p| !p.tx.is_closed()) {
+                return Err("正在测试此隧道，请稍后重试".into());
+            }
+            *pending = Some(PendingProbe {
+                peer: socket.local_addr()?,
+                tx,
+                output: String::new(),
+            });
+        }
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let start = std::time::Instant::now();
+        let _connection = timeout(Duration::from_secs(TEST_TIMEOUT_SECS), socket.connect(addr))
+            .await
+            .map_err(|_| format!("连接本地端口 {addr} 超时"))?
+            .map_err(|e| format!("连接本地端口 {addr} 失败：{e}"))?;
+        output.push_str(&format!(
+            "本地监听  {addr}  ·  {} ms\n",
+            start.elapsed().as_millis()
+        ));
+        // 远端 TCP 和 TLS 各自有超时，另留出本地排队时间。
+        let deadline = CONNECT_TIMEOUT * 2 + Duration::from_secs(TEST_TIMEOUT_SECS);
+        let (success, detail) = tokio::select! {
+            _ = self.stop.cancelled() => return Err("隧道已停止".into()),
+            result = timeout(deadline, rx) => result
+                .map_err(|_| "等待隧道响应超时，请检查连接数和 SSH 会话")?
+                .map_err(|_| "隧道测试被中断")?,
+        };
+        output.push_str(detail.trim_end());
+        Ok(success)
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn test_ssh_tunnel(tunnel_id: String) -> AppResult<TestPortResult> {
     ensure_tunnels_loaded().await;
-    let port = {
+    let (port, tls, status) = {
         let tunnels = SSH_TUNNELS.lock().await;
-        tunnels.get(&tunnel_id).map(|t| t.local_port)
+        let t = tunnels.get(&tunnel_id).ok_or("隧道不存在")?;
+        (t.local_port, t.remote_tls, t.status.clone())
     };
-    let port =
-        port.ok_or_else(|| crate::error::AppError::from(format!("隧道不存在: {}", tunnel_id)))?;
-    Ok(test_local_port_inner(port).await)
+    let start = std::time::Instant::now();
+    let controller = SSH_CONTROLLERS.lock().await.get(&tunnel_id).cloned();
+    let mut output = String::new();
+    let result = match (status.as_str(), controller) {
+        ("running", Some(ctrl)) => ctrl.probe(port, &mut output).await,
+        ("reconnecting", _) => Err("SSH 会话重连中，请稍后重试".into()),
+        _ => Err("隧道未启动".into()),
+    };
+    let success = result.unwrap_or_else(|e| {
+        output.push_str(&e.to_string());
+        false
+    });
+    Ok(TestPortResult {
+        success,
+        output,
+        method: if tls { "SSH + TLS" } else { "SSH + TCP" }.into(),
+        duration_ms: start.elapsed().as_millis() as u64,
+    })
 }
 
 #[tauri::command]

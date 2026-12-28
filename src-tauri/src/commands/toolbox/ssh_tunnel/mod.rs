@@ -13,14 +13,16 @@ use crate::storage;
 use once_cell::sync::Lazy;
 use russh::client;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
+use tokio_util::sync::CancellationToken;
 
 mod auth;
 mod commands;
 mod port_test;
 mod runtime;
+mod tls;
 
 pub use commands::*;
 pub use port_test::*;
@@ -39,7 +41,9 @@ pub(super) static SSH_CONTROLLERS: Lazy<Arc<Mutex<HashMap<String, Arc<SshTunnelC
 
 /// 隧道控制器
 pub(super) struct SshTunnelController {
-    stop: AtomicBool,
+    stop: CancellationToken,
+    pending_probe: Mutex<Option<port_test::PendingProbe>>,
+    listener_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     connections: AtomicU32,
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
@@ -52,7 +56,9 @@ pub(super) struct SshTunnelController {
 impl SshTunnelController {
     pub(super) fn new() -> Self {
         Self {
-            stop: AtomicBool::new(false),
+            stop: CancellationToken::new(),
+            pending_probe: Mutex::new(None),
+            listener_task: Mutex::new(None),
             connections: AtomicU32::new(0),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
@@ -62,11 +68,11 @@ impl SshTunnelController {
     }
 
     pub(super) fn is_stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        self.stop.is_cancelled()
     }
 
     pub(super) fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.cancel();
     }
 
     /// 请求监督任务立即重连（或在停止时立即醒来退出）
@@ -137,7 +143,7 @@ impl client::Handler for SshClient {
 /// 监听器与重连监督器共享的"当前 SSH 句柄"槽。
 /// 重连时整体替换 `Some(...)`；内层 Mutex 仅用于瞬时读取/替换 Arc，绝不跨越 await 持有，
 /// 因此并发连接打开 direct-tcpip（`&self`）不会被串行化。
-pub(super) type SharedHandle = Arc<Mutex<Option<Arc<client::Handle<SshClient>>>>>;
+pub(super) type SharedHandle<H = SshClient> = Arc<Mutex<Option<Arc<client::Handle<H>>>>>;
 
 // ============== 持久化 ==============
 

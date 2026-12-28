@@ -23,6 +23,10 @@ devtools = ["tauri/devtools"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[dev-dependencies]
+# 仅为本机 SSH/TLS 桩服务临时签发证书。
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+
 [dependencies]
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
@@ -79,6 +83,9 @@ docx-rs = "0.4"
 # 这样 Windows 开发机不需要额外安装 NASM/CMake，CI 也少编一个加密栈。
 russh = { version = "0.60", default-features = false, features = ["ring", "flate2", "rsa"] }
 russh-config = "0.58"
+# SSH 转发可选直连 TLS，复用现有 ring 后端和系统证书信任链。
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-platform-verifier = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

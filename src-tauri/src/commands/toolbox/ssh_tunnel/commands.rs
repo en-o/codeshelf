@@ -3,32 +3,28 @@
 use crate::error::AppResult;
 use std::sync::Arc;
 
+use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use tokio::time::Duration;
 
 use super::super::{
     current_time, default_group, generate_id, SshAuthMethod, SshTunnel, SshTunnelInput,
     SshTunnelStats,
 };
 use super::auth::{connect_and_authenticate, list_host_aliases_from_config};
-use super::runtime::{run_reconnect_supervisor, run_tunnel_server, update_tunnel_stats};
+use super::runtime::{run_reconnect_supervisor, run_tunnel_server, update_tunnel_stats, Target};
 use super::{
-    ensure_tunnels_loaded, save_tunnels_to_file, SharedHandle, SshTunnelController, SSH_CONTROLLERS,
-    SSH_TUNNELS,
+    ensure_tunnels_loaded, save_tunnels_to_file, SharedHandle, SshTunnelController,
+    SSH_CONTROLLERS, SSH_TUNNELS,
 };
 
-#[tauri::command]
-#[specta::specta]
-pub async fn add_ssh_tunnel(input: SshTunnelInput) -> AppResult<SshTunnel> {
-    ensure_tunnels_loaded().await;
-
+fn validate_input(input: &SshTunnelInput) -> AppResult<()> {
     if input.local_port == 0 {
         return Err(crate::error::AppError::from("本地端口不能为 0".to_string()));
     }
     if input.remote_port == 0 {
         return Err(crate::error::AppError::from("远程端口不能为 0".to_string()));
     }
-    if input.remote_host.is_empty() {
+    if input.remote_host.trim().is_empty() {
         return Err(crate::error::AppError::from("远程主机不能为空".to_string()));
     }
     if matches!(&input.auth, SshAuthMethod::SshConfig { host_alias } if host_alias.is_empty()) {
@@ -36,6 +32,19 @@ pub async fn add_ssh_tunnel(input: SshTunnelInput) -> AppResult<SshTunnel> {
             "SSH config Host 别名不能为空".to_string(),
         ));
     }
+
+    if input.remote_tls {
+        super::tls::server_name(&input.remote_host, input.remote_tls_sni.as_deref())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn add_ssh_tunnel(input: SshTunnelInput) -> AppResult<SshTunnel> {
+    ensure_tunnels_loaded().await;
+
+    validate_input(&input)?;
 
     {
         let tunnels = SSH_TUNNELS.lock().await;
@@ -74,6 +83,8 @@ pub async fn add_ssh_tunnel(input: SshTunnelInput) -> AppResult<SshTunnel> {
         local_port: input.local_port,
         remote_host: input.remote_host,
         remote_port: input.remote_port,
+        remote_tls: input.remote_tls,
+        remote_tls_sni: input.remote_tls_sni,
         ssh_host: input.ssh_host,
         ssh_port: input.ssh_port.unwrap_or(22),
         ssh_user: input.ssh_user.unwrap_or_default(),
@@ -114,6 +125,7 @@ pub async fn add_ssh_tunnel(input: SshTunnelInput) -> AppResult<SshTunnel> {
 pub async fn update_ssh_tunnel(tunnel_id: String, input: SshTunnelInput) -> AppResult<SshTunnel> {
     ensure_tunnels_loaded().await;
 
+    validate_input(&input)?;
     let old = {
         let tunnels = SSH_TUNNELS.lock().await;
         tunnels.get(&tunnel_id).cloned()
@@ -149,6 +161,8 @@ pub async fn update_ssh_tunnel(tunnel_id: String, input: SshTunnelInput) -> AppR
             t.local_port = input.local_port;
             t.remote_host = input.remote_host;
             t.remote_port = input.remote_port;
+            t.remote_tls = input.remote_tls;
+            t.remote_tls_sni = input.remote_tls_sni;
             t.ssh_host = input.ssh_host;
             t.ssh_port = input.ssh_port.unwrap_or(22);
             t.ssh_user = input.ssh_user.unwrap_or_default();
@@ -227,6 +241,16 @@ pub async fn start_ssh_tunnel(tunnel_id: String) -> AppResult<()> {
         return Err(crate::error::AppError::from("隧道已在运行中".to_string()));
     }
 
+    // 先确认本地监听权，避免同端口的其他隧道让本条配置看起来已启动。
+    let target = Target::new(&tunnel)?;
+    let addr = std::net::SocketAddr::from((
+        super::super::listen_ip(tunnel.expose_lan),
+        tunnel.local_port,
+    ));
+    let listener = TcpListener::bind(addr).await.map_err(|e| {
+        crate::error::AppError::other(format!("无法监听 {addr}，请检查端口是否被占用：{e}"))
+    })?;
+
     // 先清除 last_error
     {
         let mut tunnels = SSH_TUNNELS.lock().await;
@@ -249,7 +273,11 @@ pub async fn start_ssh_tunnel(tunnel_id: String) -> AppResult<()> {
 
     // 首次连接：成功立即可用；失败时——开启自动重连则交后台重试(返回 Ok)，
     // 否则保持旧行为(返回 Err 并清理控制器)
-    match connect_and_authenticate(&tunnel).await {
+    let connection = tokio::select! {
+        _ = controller.stop.cancelled() => return Err("隧道已停止".into()),
+        connection = connect_and_authenticate(&tunnel) => connection,
+    };
+    match connection {
         Ok(handle) => {
             *shared.lock().await = Some(Arc::new(handle));
             let mut tunnels = SSH_TUNNELS.lock().await;
@@ -282,48 +310,13 @@ pub async fn start_ssh_tunnel(tunnel_id: String) -> AppResult<()> {
         }
     }
 
-    // 监听任务（本地端口在隧道整个生命周期常驻）
-    {
-        let id = tunnel_id.clone();
-        let shared = shared.clone();
-        let controller = controller.clone();
-        let local_port = tunnel.local_port;
-        let remote_host = tunnel.remote_host.clone();
-        let remote_port = tunnel.remote_port;
-        let expose_lan = tunnel.expose_lan;
-        tokio::spawn(async move {
-            if let Err(e) = run_tunnel_server(
-                id.clone(),
-                local_port,
-                remote_host,
-                remote_port,
-                expose_lan,
-                shared,
-                controller.clone(),
-            )
-            .await
-            {
-                log::error!("SSH 隧道监听错误: {}", e);
-                // 本地端口绑定失败或监听异常退出时，立即通知重连监督器停止，
-                // 避免后台 SSH 会话沦为僵尸任务一直保活重连。
-                controller.stop();
-                controller.request_reconnect();
-                let mut tunnels = SSH_TUNNELS.lock().await;
-                if let Some(t) = tunnels.get_mut(&id) {
-                    t.status = "stopped".to_string();
-                    t.last_error = Some(e.to_string());
-                }
-                drop(tunnels);
-                let mut controllers = SSH_CONTROLLERS.lock().await;
-                if controllers
-                    .get(&id)
-                    .is_some_and(|existing| Arc::ptr_eq(existing, &controller))
-                {
-                    controllers.remove(&id);
-                }
-            }
-        });
-    }
+    *controller.listener_task.lock().await = Some(tokio::spawn(run_tunnel_server(
+        tunnel_id,
+        listener,
+        Arc::new(target),
+        shared.clone(),
+        controller.clone(),
+    )));
 
     // 监督任务（健康探测 + 指数退避自动重连；auto_reconnect=false 时检测到断线即停止）
     tokio::spawn(run_reconnect_supervisor(tunnel, shared, controller));
@@ -336,28 +329,12 @@ pub async fn start_ssh_tunnel(tunnel_id: String) -> AppResult<()> {
 pub async fn stop_ssh_tunnel(tunnel_id: String) -> AppResult<()> {
     log::info!("停止 SSH 隧道: {}", tunnel_id);
 
-    {
-        let controllers = SSH_CONTROLLERS.lock().await;
-        if let Some(controller) = controllers.get(&tunnel_id) {
-            controller.stop();
-            // 唤醒可能停在 sleep/notified 的监督任务，使其立即观察到停止
-            controller.request_reconnect();
-        }
+    let controller = SSH_CONTROLLERS.lock().await.get(&tunnel_id).cloned();
+    if let Some(ctrl) = controller {
+        ctrl.stop();
+        ctrl.request_reconnect();
+        super::runtime::unregister(&tunnel_id, &ctrl).await;
     }
-
-    {
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        if let Some(t) = tunnels.get_mut(&tunnel_id) {
-            t.status = "stopped".to_string();
-        }
-    }
-
-    {
-        let mut controllers = SSH_CONTROLLERS.lock().await;
-        controllers.remove(&tunnel_id);
-    }
-
-    tokio::time::sleep(Duration::from_millis(50)).await;
     Ok(())
 }
 

@@ -44,6 +44,8 @@ export function useSshTunnel() {
   const [formLocalPort, setFormLocalPort] = useState("");
   const [formRemoteHost, setFormRemoteHost] = useState("127.0.0.1");
   const [formRemotePort, setFormRemotePort] = useState("");
+  const [formRemoteTls, setFormRemoteTls] = useState(false);
+  const [formRemoteTlsSni, setFormRemoteTlsSni] = useState("");
   const [formSshHost, setFormSshHost] = useState("");
   const [formSshPort, setFormSshPort] = useState(DEFAULT_PORT);
   const [formSshUser, setFormSshUser] = useState("root");
@@ -100,6 +102,8 @@ export function useSshTunnel() {
     setFormLocalPort("");
     setFormRemoteHost("127.0.0.1");
     setFormRemotePort("");
+    setFormRemoteTls(false);
+    setFormRemoteTlsSni("");
     setFormSshHost("");
     setFormSshPort(DEFAULT_PORT);
     setFormSshUser("root");
@@ -130,6 +134,8 @@ export function useSshTunnel() {
     setFormLocalPort(String(t.localPort));
     setFormRemoteHost(t.remoteHost);
     setFormRemotePort(String(t.remotePort));
+    setFormRemoteTls(t.remoteTls);
+    setFormRemoteTlsSni(t.remoteTlsSni ?? "");
     setFormSshHost(t.sshHost);
     setFormSshPort(String(t.sshPort));
     setFormSshUser(t.sshUser);
@@ -223,6 +229,8 @@ export function useSshTunnel() {
       localPort,
       remoteHost: formRemoteHost.trim() || "127.0.0.1",
       remotePort,
+      remoteTls: formRemoteTls,
+      remoteTlsSni: formRemoteTls ? formRemoteTlsSni.trim() || undefined : undefined,
       sshHost: formSshHost.trim(),
       sshPort: Number.isNaN(sshPort) ? 22 : sshPort,
       sshUser: formSshUser.trim() || undefined,
@@ -294,22 +302,21 @@ export function useSshTunnel() {
   }
 
   async function handleTest(t: SshTunnel) {
-    setTestState({ tunnelId: t.id, loading: true });
+    const pending = { tunnelId: t.id, loading: true };
+    setTestState(pending);
+    let result;
     try {
-      const result = await testSshTunnel(t.id);
-      setTestState({ tunnelId: t.id, loading: false, result });
+      result = await testSshTunnel(t.id);
     } catch (err) {
-      setTestState({
-        tunnelId: t.id,
-        loading: false,
-        result: {
-          success: false,
-          output: String(err),
-          method: "tcp",
-          durationMs: 0,
-        },
-      });
+      result = {
+        success: false,
+        output: errMsg(err),
+        method: "SSH",
+        durationMs: 0,
+      };
     }
+    // 检测可能等待远端超时，关闭弹窗或开始另一轮测试后不再覆盖界面。
+    setTestState((current) => current === pending ? { ...pending, loading: false, result } : current);
   }
 
   function dismissTest() {
@@ -377,6 +384,8 @@ export function useSshTunnel() {
       localPort: t.localPort,
       remoteHost: t.remoteHost,
       remotePort: t.remotePort,
+      remoteTls: t.remoteTls,
+      remoteTlsSni: t.remoteTlsSni,
       sshHost: t.sshHost,
       sshPort: t.sshPort,
       sshUser: t.sshUser,
@@ -438,12 +447,20 @@ export function useSshTunnel() {
     if (!auth || !auth.type) {
       throw new Error("缺少认证信息");
     }
+    if (item.remoteTls !== undefined && typeof item.remoteTls !== "boolean") {
+      throw new Error("远端 TLS 开关必须为布尔值");
+    }
+    if (item.remoteTlsSni != null && typeof item.remoteTlsSni !== "string") {
+      throw new Error("TLS 服务器名必须为字符串");
+    }
     return {
       name: String(item.name),
       localPort,
       remoteHost:
         typeof item.remoteHost === "string" && item.remoteHost ? item.remoteHost : "127.0.0.1",
       remotePort,
+      remoteTls: item.remoteTls ?? false,
+      remoteTlsSni: item.remoteTlsSni?.trim() || undefined,
       sshHost: typeof item.sshHost === "string" ? item.sshHost : "",
       sshPort: item.sshPort != null ? Number(item.sshPort) : undefined,
       sshUser: typeof item.sshUser === "string" && item.sshUser ? item.sshUser : undefined,
@@ -541,8 +558,11 @@ export function useSshTunnel() {
       editing,
       formName,
       formLocalPort,
+      samePortName: tunnels.find((t) => t.id !== editing?.id && t.localPort === Number(formLocalPort))?.name,
       formRemoteHost,
       formRemotePort,
+      formRemoteTls,
+      formRemoteTlsSni,
       formSshHost,
       formSshPort,
       formSshUser,
@@ -562,6 +582,8 @@ export function useSshTunnel() {
       onFormLocalPortChange: setFormLocalPort,
       onFormRemoteHostChange: setFormRemoteHost,
       onFormRemotePortChange: setFormRemotePort,
+      onFormRemoteTlsChange: setFormRemoteTls,
+      onFormRemoteTlsSniChange: setFormRemoteTlsSni,
       onFormSshHostChange: setFormSshHost,
       onFormSshPortChange: setFormSshPort,
       onFormSshUserChange: setFormSshUser,

@@ -6,243 +6,250 @@
 // 关键：channel_open_* / disconnect 均为 `&self`，因此句柄用 Arc<Handle> 共享，
 // 取句柄时只瞬时持有槽锁克隆 Arc，绝不跨越 await 持锁 —— 并发连接互不串行化。
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use russh::client;
-use socket2::{Domain, Socket, Type};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout, Duration};
+use tokio_util::either::Either;
 
 use super::super::SshTunnel;
 use super::auth::connect_and_authenticate;
+use super::tls::RemoteTls;
 use super::{SharedHandle, SshClient, SshTunnelController, SSH_CONTROLLERS, SSH_TUNNELS};
 
-/// 监听本地端口，每个入站连接通过"当前"SSH 句柄开 direct-tcpip。
-/// 句柄在重连时被监督任务替换，本监听器不感知 —— 本地端口全程不释放。
-pub(super) async fn run_tunnel_server(
-    tunnel_id: String,
-    local_port: u16,
-    remote_host: String,
-    remote_port: u16,
-    expose_lan: bool,
-    shared: SharedHandle,
-    controller: Arc<SshTunnelController>,
-) -> AppResult<()> {
-    // 默认只绑 loopback：以前一律 0.0.0.0，整个局域网都能借这条隧道访问远端服务
-    let addr = std::net::SocketAddr::from((
-        crate::commands::toolbox::listen_ip(expose_lan),
-        local_port,
-    ));
+pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, None)
-        .map_err(|e| crate::error::AppError::from(format!("创建 socket 失败: {}", e)))?;
-    socket
-        .set_reuse_address(true)
-        .map_err(|e| crate::error::AppError::from(format!("设置 SO_REUSEADDR 失败: {}", e)))?;
-    socket
-        .set_linger(Some(std::time::Duration::from_secs(0)))
-        .map_err(|e| crate::error::AppError::from(format!("设置 SO_LINGER 失败: {}", e)))?;
-    socket
-        .set_nonblocking(true)
-        .map_err(|e| crate::error::AppError::from(format!("设置非阻塞失败: {}", e)))?;
-    socket
-        .bind(&addr.into())
-        .map_err(|e| crate::error::AppError::from(format!("绑定端口失败: {}", e)))?;
-    socket
-        .listen(128)
-        .map_err(|e| crate::error::AppError::from(format!("监听端口失败: {}", e)))?;
+pub(super) struct Target {
+    host: String,
+    port: u16,
+    tls: Option<RemoteTls>,
+}
 
-    let std_listener: std::net::TcpListener = socket.into();
-    let listener = TcpListener::from_std(std_listener)
-        .map_err(|e| crate::error::AppError::from(format!("创建 TcpListener 失败: {}", e)))?;
-
-    log::info!(
-        "SSH 隧道服务启动: localhost:{} -> ssh -> {}:{}",
-        local_port,
-        remote_host,
-        remote_port
-    );
-
-    let semaphore = Arc::new(Semaphore::new(64));
-
-    loop {
-        if controller.is_stopped() {
-            log::info!("SSH 隧道停止: {}", local_port);
-            break;
-        }
-
-        let accept_result = timeout(Duration::from_secs(1), listener.accept()).await;
-        match accept_result {
-            Ok(Ok((inbound, peer_addr))) => {
-                let permit = semaphore.clone().acquire_owned().await;
-                if permit.is_err() {
-                    continue;
-                }
-
-                let shared = shared.clone();
-                let ctrl = controller.clone();
-                let id = tunnel_id.clone();
-                let rhost = remote_host.clone();
-                let rport = remote_port;
-
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    ctrl.inc_connections();
-                    update_tunnel_stats(&id).await;
-
-                    if let Err(e) = handle_tunnel_connection(
-                        inbound,
-                        peer_addr,
-                        shared,
-                        &rhost,
-                        rport,
-                        ctrl.clone(),
-                    )
-                    .await
-                    {
-                        log::debug!("SSH 隧道连接错误 {}: {}", peer_addr, e);
-                    }
-
-                    ctrl.dec_connections();
-                    update_tunnel_stats(&id).await;
-                });
-            }
-            Ok(Err(e)) => {
-                log::error!("accept 失败: {}", e);
-            }
-            Err(_) => continue,
-        }
+impl Target {
+    pub fn new(tunnel: &SshTunnel) -> AppResult<Self> {
+        Ok(Self {
+            host: tunnel.remote_host.clone(),
+            port: tunnel.remote_port,
+            tls: if tunnel.remote_tls {
+                Some(RemoteTls::new(
+                    &tunnel.remote_host,
+                    tunnel.remote_tls_sni.as_deref(),
+                )?)
+            } else {
+                None
+            },
+        })
     }
 
+    /// 业务连接和探测共用此路径，探测才记录分段结果。超时或校验失败绝不降级到明文。
+    async fn connect(
+        &self,
+        handle: &client::Handle<impl client::Handler>,
+        peer: SocketAddr,
+        mut report: Option<&mut String>,
+    ) -> AppResult<impl AsyncRead + AsyncWrite + Unpin> {
+        let start = Instant::now();
+        let channel = timeout(
+            CONNECT_TIMEOUT,
+            handle.channel_open_direct_tcpip(
+                self.host.as_str(),
+                self.port as u32,
+                peer.ip().to_string(),
+                peer.port() as u32,
+            ),
+        )
+        .await
+        .map_err(|_| {
+            AppError::other(format!(
+                "连接目标 {}:{} 超时（{} 秒）",
+                self.host,
+                self.port,
+                CONNECT_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(|e| {
+            let hint = match e {
+                russh::Error::ChannelOpenFailure(
+                    russh::ChannelOpenFailure::AdministrativelyProhibited,
+                ) => "SSH 服务端禁止转发，请检查转发权限",
+                russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::ConnectFailed) => {
+                    "SSH 服务端无法连接目标，请检查域名解析、端口和网络策略"
+                }
+                _ => "SSH 转发通道打开失败",
+            };
+            AppError::other(format!("{hint}（{}:{}）：{e}", self.host, self.port))
+        })?;
+        if let Some(out) = report.as_deref_mut() {
+            out.push_str(&format!(
+                "远端 TCP  {}:{}  ·  {} ms\n",
+                self.host,
+                self.port,
+                start.elapsed().as_millis()
+            ));
+        }
+        let stream = channel.into_stream();
+        let Some(tls) = &self.tls else {
+            return Ok(Either::Left(stream));
+        };
+        let start = Instant::now();
+        let stream = timeout(
+            CONNECT_TIMEOUT,
+            tls.connector.connect(tls.name.clone(), stream),
+        )
+        .await
+        .map_err(|_| {
+            AppError::other(format!(
+                "TLS 握手超时（{}），请确认目标端口支持直接 TLS",
+                tls.name.to_str()
+            ))
+        })?
+        .map_err(|e| {
+            AppError::other(format!(
+                "TLS 握手失败（{}），请检查服务器名和证书：{e}",
+                tls.name.to_str()
+            ))
+        })?;
+        if let Some(out) = report {
+            use tokio_rustls::rustls::ProtocolVersion;
+            let version = match stream.get_ref().1.protocol_version() {
+                Some(ProtocolVersion::TLSv1_3) => "TLS 1.3",
+                Some(ProtocolVersion::TLSv1_2) => "TLS 1.2",
+                _ => "TLS",
+            };
+            out.push_str(&format!(
+                "{version}  {}  ·  证书校验通过  ·  {} ms",
+                tls.name.to_str(),
+                start.elapsed().as_millis()
+            ));
+        }
+        Ok(Either::Right(stream))
+    }
+}
+
+/// 监听器在重连期间常驻；停止时等所有已接受的连接退出后再释放端口。
+pub(super) async fn run_tunnel_server(
+    tunnel_id: String,
+    listener: TcpListener,
+    target: Arc<Target>,
+    shared: SharedHandle<impl client::Handler + 'static>,
+    controller: Arc<SshTunnelController>,
+) {
+    let mut connections = JoinSet::new();
+    loop {
+        let (inbound, peer) = tokio::select! {
+            biased;
+            _ = controller.stop.cancelled() => break,
+            Some(done) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(e) = done {
+                    log::warn!("SSH 隧道连接任务异常：{e}");
+                }
+                continue;
+            }
+            result = listener.accept(), if connections.len() < 64 => match result {
+                Ok(pair) => pair,
+                Err(e) => {
+                    log::error!("SSH 隧道监听失败：{e}");
+                    sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+        };
+
+        let mut probe = controller.take_probe(peer).await;
+        let ctrl = controller.clone();
+        let shared = shared.clone();
+        let target = target.clone();
+        let id = tunnel_id.clone();
+        connections.spawn(async move {
+            ctrl.inc_connections();
+            update_tunnel_stats(&id).await;
+            let result = tokio::select! {
+                _ = ctrl.stop.cancelled() => Err(AppError::other("隧道已停止")),
+                result = handle_tunnel_connection(
+                    inbound, peer, &shared, &target, &ctrl, probe.as_mut().map(|p| &mut p.output)
+                ) => result,
+            };
+            if let Some(probe) = probe {
+                probe.finish(result);
+            } else if let Err(e) = result {
+                log::debug!("SSH 隧道连接错误 {peer}: {e}");
+            }
+            ctrl.dec_connections();
+            update_tunnel_stats(&id).await;
+        });
+    }
+    while let Some(done) = connections.join_next().await {
+        if let Err(e) = done {
+            log::warn!("SSH 隧道连接任务异常：{e}");
+        }
+    }
+}
+
+async fn handle_tunnel_connection(
+    mut inbound: tokio::net::TcpStream,
+    peer: SocketAddr,
+    shared: &SharedHandle<impl client::Handler>,
+    target: &Target,
+    controller: &SshTunnelController,
+    report: Option<&mut String>,
+) -> AppResult<()> {
+    // 重连中业务连接最多等待 5 秒，手动测试直接说明当前状态。
+    let mut handle = shared.lock().await.clone();
+    if report.is_none() {
+        for _ in 0..50 {
+            if handle.is_some() {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+            handle = shared.lock().await.clone();
+        }
+    }
+    let handle = handle.ok_or("SSH 会话重连中，连接暂不可用")?;
+    let probing = report.is_some();
+    let mut stream = match target.connect(&handle, peer, report).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            if handle.is_closed() {
+                controller.request_reconnect();
+            }
+            return Err(e);
+        }
+    };
+    if probing {
+        // 不向未知协议的服务发送业务数据。
+        return Ok(());
+    }
+    let (ri, wi) = inbound.split();
+    let (ro, wo) = tokio::io::split(&mut stream);
+    tokio::try_join!(
+        copy_counted(ri, wo, |n| controller.add_bytes_out(n)),
+        copy_counted(ro, wi, |n| controller.add_bytes_in(n)),
+    )?;
     Ok(())
 }
 
-/// 处理一个入站连接：取当前句柄 -> 开 direct-tcpip -> 双向拷贝。
-/// 句柄为 None（重连中）时最多等待 ~5s；打通失败时主动触发重连。
-async fn handle_tunnel_connection(
-    mut inbound: tokio::net::TcpStream,
-    peer_addr: std::net::SocketAddr,
-    shared: SharedHandle,
-    remote_host: &str,
-    remote_port: u16,
-    controller: Arc<SshTunnelController>,
-) -> AppResult<()> {
-    // 取"当前"句柄：仅瞬时持槽锁克隆 Arc；重连中（None）则短轮询等待
-    let handle = {
-        let mut waited_ms: u64 = 0;
-        loop {
-            if controller.is_stopped() {
-                return Ok(());
-            }
-            let cur = {
-                let g = shared.lock().await;
-                g.clone()
-            };
-            if let Some(h) = cur {
-                break h;
-            }
-            if waited_ms >= 5000 {
-                return Err(crate::error::AppError::from(
-                    "SSH 会话重连中，连接暂不可用".to_string(),
-                ));
-            }
-            sleep(Duration::from_millis(100)).await;
-            waited_ms += 100;
+async fn copy_counted(
+    mut reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    count: impl Fn(u64),
+) -> std::io::Result<()> {
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            return writer.shutdown().await;
         }
-    };
-
-    // channel_open_direct_tcpip 取 &self —— 此处不持有任何锁跨越 await
-    let channel = match handle
-        .channel_open_direct_tcpip(
-            remote_host,
-            remote_port as u32,
-            peer_addr.ip().to_string(),
-            peer_addr.port() as u32,
-        )
-        .await
-    {
-        Ok(c) => c,
-        Err(e) => {
-            // 打通失败：多半 SSH 会话已断，立即唤醒监督任务复核/重连
-            controller.request_reconnect();
-            return Err(crate::error::AppError::from(format!(
-                "打开 direct-tcpip 失败: {}",
-                e
-            )));
-        }
-    };
-
-    let mut stream = channel.into_stream();
-    let (mut ri, mut wi) = inbound.split();
-    let (mut ro, mut wo) = tokio::io::split(&mut stream);
-
-    let ctrl1 = controller.clone();
-    let ctrl2 = controller.clone();
-    let check_interval = Duration::from_millis(100);
-
-    let client_to_server = async {
-        let mut buf = [0u8; 8192];
-        loop {
-            if ctrl1.is_stopped() {
-                break;
-            }
-            match timeout(
-                check_interval,
-                tokio::io::AsyncReadExt::read(&mut ri, &mut buf),
-            )
-            .await
-            {
-                Ok(Ok(0)) => break,
-                Ok(Ok(n)) => {
-                    ctrl1.add_bytes_out(n as u64);
-                    if tokio::io::AsyncWriteExt::write_all(&mut wo, &buf[..n])
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Ok(Err(_)) => break,
-                Err(_) => continue,
-            }
-        }
-        let _ = wo.shutdown().await;
-    };
-
-    let server_to_client = async {
-        let mut buf = [0u8; 8192];
-        loop {
-            if ctrl2.is_stopped() {
-                break;
-            }
-            match timeout(
-                check_interval,
-                tokio::io::AsyncReadExt::read(&mut ro, &mut buf),
-            )
-            .await
-            {
-                Ok(Ok(0)) => break,
-                Ok(Ok(n)) => {
-                    ctrl2.add_bytes_in(n as u64);
-                    if tokio::io::AsyncWriteExt::write_all(&mut wi, &buf[..n])
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Ok(Err(_)) => break,
-                Err(_) => continue,
-            }
-        }
-        let _ = wi.shutdown().await;
-    };
-
-    tokio::join!(client_to_server, server_to_client);
-    Ok(())
+        writer.write_all(&buf[..n]).await?;
+        // tokio-rustls 可能缓存记录；请求/响应协议必须在等待下一次读之前发完。
+        writer.flush().await?;
+        count(n as u64);
+    }
 }
 
 /// 重连监督器：维护共享句柄。
@@ -312,7 +319,11 @@ pub(super) async fn run_reconnect_supervisor(
         if controller.is_stopped() {
             break;
         }
-        match connect_and_authenticate(&tunnel).await {
+        let connection = tokio::select! {
+            _ = controller.stop.cancelled() => break,
+            connection = connect_and_authenticate(&tunnel) => connection,
+        };
+        match connection {
             Ok(handle) => {
                 if controller.is_stopped() {
                     let _ = handle
@@ -365,20 +376,26 @@ pub(super) async fn run_reconnect_supervisor(
             .await;
     }
 
-    // 仅当当前注册的控制器仍是自己时才落 stopped 并摘除，避免覆盖随后的新启动
-    let still_mine = {
-        let controllers = SSH_CONTROLLERS.lock().await;
-        controllers
-            .get(&tunnel_id)
-            .map(|c| Arc::ptr_eq(c, &controller))
-            .unwrap_or(false)
-    };
-    if still_mine {
-        set_status(&tunnel_id, "stopped").await;
-        let mut controllers = SSH_CONTROLLERS.lock().await;
-        controllers.remove(&tunnel_id);
-    }
+    unregister(&tunnel_id, &controller).await;
     log::info!("SSH 隧道 {} 监督任务退出", tunnel_id);
+}
+
+// 只有当前控制器可以注销，不能覆盖用户在同一个端口上刚重启的隧道。
+pub(super) async fn unregister(tunnel_id: &str, controller: &Arc<SshTunnelController>) {
+    // 先等监听器释放端口，编辑保存后可立即在原端口重新启动。
+    if let Some(task) = controller.listener_task.lock().await.take() {
+        if let Err(e) = task.await {
+            log::warn!("SSH 隧道监听任务退出异常：{e}");
+        }
+    }
+    let mut controllers = SSH_CONTROLLERS.lock().await;
+    if controllers
+        .get(tunnel_id)
+        .is_some_and(|c| Arc::ptr_eq(c, controller))
+    {
+        set_status(tunnel_id, "stopped").await;
+        controllers.remove(tunnel_id);
+    }
 }
 
 /// 探测 SSH 会话是否存活（与 reverse_tunnel 对齐）：
@@ -428,3 +445,6 @@ pub(super) async fn update_tunnel_stats(tunnel_id: &str) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

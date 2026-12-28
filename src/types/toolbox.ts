@@ -148,6 +148,8 @@ export interface SshTunnel {
   localPort: number;
   remoteHost: string;
   remotePort: number;
+  remoteTls: boolean;
+  remoteTlsSni?: string | null;
   sshHost: string;
   sshPort: number;
   sshUser: string;
@@ -175,6 +177,8 @@ export interface SshTunnelInput {
   localPort: number;
   remoteHost: string;
   remotePort: number;
+  remoteTls?: boolean;
+  remoteTlsSni?: string;
   sshHost: string;
   sshPort?: number;
   sshUser?: string;
@@ -248,9 +252,9 @@ export interface ReverseTunnelStats {
 
 export interface TestPortResult {
   success: boolean;
-  /** 命令输出（stdout/stderr 拼接） */
+  /** 本地端口命令输出或 SSH 隧道各阶段检测结果 */
   output: string;
-  /** 检测方式："nc" / "Test-NetConnection" / "tcp" */
+  /** 检测方式，如 "nc"、"tcp"、"SSH + TCP"、"SSH + TLS" */
   method: string;
   durationMs: number;
 }

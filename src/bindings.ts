@@ -4266,6 +4266,14 @@ remoteHost: string;
  */
 remotePort: number; 
 /**
+ * 由隧道在 SSH 通道上发起 TLS，本地客户端使用明文。
+ */
+remoteTls?: boolean; 
+/**
+ * TLS 服务器名（SNI 和证书校验），默认使用目标主机。
+ */
+remoteTlsSni?: string | null; 
+/**
  * SSH 服务器地址
  */
 sshHost: string; 
@@ -4304,7 +4312,7 @@ sortOrder?: number; createdAt: string }
 /**
  * 创建/更新 SSH 隧道的输入
  */
-export type SshTunnelInput = { name: string; localPort: number; remoteHost: string; remotePort: number; sshHost: string; sshPort: number | null; sshUser: string | null; auth: SshAuthMethod; 
+export type SshTunnelInput = { name: string; localPort: number; remoteHost: string; remotePort: number; remoteTls?: boolean; remoteTlsSni?: string | null; sshHost: string; sshPort: number | null; sshUser: string | null; auth: SshAuthMethod; 
 /**
  * 本地监听口对局域网开放；缺省 false（只绑 loopback）
  */
@@ -4381,11 +4389,11 @@ export type TerminalTestResult = { available: boolean; error: string | null; sug
  */
 export type TestPortResult = { success: boolean; 
 /**
- * 命令输出（包含 stdout/stderr 的拼接）
+ * 本地端口命令输出或 SSH 隧道各阶段检测结果
  */
 output: string; 
 /**
- * 检测方式："nc" / "Test-NetConnection" / "tcp"
+ * 检测方式，如 "nc"、"tcp"、"SSH + TCP"、"SSH + TLS"
  */
 method: string; durationMs: number }
 export type ToolPermissionMode = "read_only" | "workspace_write" | "full_agent"

@@ -226,9 +226,18 @@ export function TunnelList({
                   {t.sshHost}:{t.sshPort}
                 </span>
                 <span className="text-gray-400">→</span>
-                <span className="font-mono">
+                <span className="font-mono break-all">
                   {t.remoteHost}:{t.remotePort}
                 </span>
+                {t.remoteTls && (
+                  <span
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400"
+                    title={`证书校验名称：${t.remoteTlsSni || t.remoteHost}。本地客户端请关闭 SSL/TLS。`}
+                  >
+                    <Lock size={11} />
+                    远端 TLS
+                  </span>
+                )}
                 {authBadge(t)}
                 {needsKeyPath(t) && (
                   <span

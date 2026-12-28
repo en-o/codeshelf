@@ -264,6 +264,12 @@ pub struct SshTunnel {
     pub remote_host: String,
     /// 远程目标端口
     pub remote_port: u16,
+    /// 由隧道在 SSH 通道上发起 TLS，本地客户端使用明文。
+    #[serde(default)]
+    pub remote_tls: bool,
+    /// TLS 服务器名（SNI 和证书校验），默认使用目标主机。
+    #[serde(default)]
+    pub remote_tls_sni: Option<String>,
     /// SSH 服务器地址
     pub ssh_host: String,
     /// SSH 服务器端口，默认 22
@@ -310,6 +316,10 @@ pub struct SshTunnelInput {
     pub local_port: u16,
     pub remote_host: String,
     pub remote_port: u16,
+    #[serde(default)]
+    pub remote_tls: bool,
+    #[serde(default)]
+    pub remote_tls_sni: Option<String>,
     pub ssh_host: String,
     pub ssh_port: Option<u16>,
     pub ssh_user: Option<String>,
@@ -340,9 +350,9 @@ pub struct SshTunnelStats {
 #[serde(rename_all = "camelCase")]
 pub struct TestPortResult {
     pub success: bool,
-    /// 命令输出（包含 stdout/stderr 的拼接）
+    /// 本地端口命令输出或 SSH 隧道各阶段检测结果
     pub output: String,
-    /// 检测方式："nc" / "Test-NetConnection" / "tcp"
+    /// 检测方式，如 "nc"、"tcp"、"SSH + TCP"、"SSH + TLS"
     pub method: String,
     pub duration_ms: u64,
 }
