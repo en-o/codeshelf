@@ -4,6 +4,7 @@
 
 | 我想… | 看这个 |
 |---|---|
+| 查看开发待办和当前最高优先级任务 | [开发待办](specs/README.md#开发待办) |
 | 了解这个项目是什么 | [README](../README.md) |
 | 把项目跑起来 / 打包 / 发版 | [BUILD.md](../BUILD.md) |
 | 知道代码结构、某个功能在哪 | [DEVELOPMENT.md](DEVELOPMENT.md) |
