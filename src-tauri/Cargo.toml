@@ -24,6 +24,7 @@ devtools = ["tauri/devtools"]
 tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 # 仅为本机 SSH/TLS 桩服务临时签发证书。
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 

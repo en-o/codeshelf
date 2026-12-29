@@ -355,14 +355,19 @@ pub async fn get_app_settings() -> AppResult<AppSettings> {
     let config = get_storage_config()?;
     let path = config.app_settings_file();
 
-    if !path.exists() {
-        return Ok(AppSettings::default());
+    let mut settings = if path.exists() {
+        let content = fs::read_to_string(&path)
+            .map_err(|e| crate::error::AppError::from(format!("读取应用设置失败: {}", e)))?;
+        crate::storage::parse_json_or_backup(&path, &content)
+    } else {
+        AppSettings::default()
+    };
+    if crate::profile::IS_DEV {
+        settings.auto_update = false;
+        settings.chat_history_dir = None;
+        // 开发版的网关启停只在当前进程内有效，历史配置不能触发监听。
+        settings.mcp_gateway_enabled = crate::mcp_gateway::mcp_gateway_status().await?.running;
     }
-
-    let content = fs::read_to_string(&path)
-        .map_err(|e| crate::error::AppError::from(format!("读取应用设置失败: {}", e)))?;
-
-    let settings: AppSettings = crate::storage::parse_json_or_backup(&path, &content);
     Ok(settings)
 }
 
@@ -391,9 +396,12 @@ pub async fn save_app_settings(
         settings.scan_depth = scan_depth;
     }
     if let Some(auto_update) = input.auto_update {
-        settings.auto_update = auto_update;
+        settings.auto_update = auto_update && !crate::profile::IS_DEV;
     }
     if let Some(chat_history_dir) = input.chat_history_dir {
+        if crate::profile::IS_DEV {
+            return Err("开发版会话任务仅保存在独立数据目录".into());
+        }
         settings.chat_history_dir = Some(chat_history_dir);
     }
     if let Some(v) = input.chat_bridge_enabled {
@@ -411,6 +419,9 @@ pub async fn save_app_settings(
     if let Some(v) = input.bridge_client_id {
         settings.bridge_client_id = Some(v);
     }
+    let apply_gateway = !crate::profile::IS_DEV
+        || input.mcp_gateway_enabled.is_some()
+        || (input.mcp_gateway_keys.is_some() && settings.mcp_gateway_enabled);
     if let Some(v) = input.mcp_gateway_enabled {
         settings.mcp_gateway_enabled = v;
     }
@@ -444,7 +455,9 @@ pub async fn save_app_settings(
 
     // 通知聊天桥接 poller 重新加载配置
     super::chat_bridge::notify_reload(&app).await;
-    crate::mcp_gateway::apply_settings(&settings).await?;
+    if apply_gateway {
+        crate::mcp_gateway::apply_settings(&settings).await?;
+    }
 
     // 网关可能刚补写了自动生成的密钥，回读一次让前端拿到最新的
     get_app_settings().await

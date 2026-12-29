@@ -179,7 +179,12 @@ pub struct PeerEntry {
 
 /// 中转文件的临时目录。整份文件只在磁盘上停留，进程内存里只有元数据。
 pub fn relay_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("codeshelf-pairdrop")
+    // 启动时会清理过期文件，不能与另一个版本共用中转目录。
+    std::env::temp_dir().join(if crate::profile::IS_DEV {
+        "codeshelf-dev-pairdrop"
+    } else {
+        "codeshelf-pairdrop"
+    })
 }
 
 /// 清掉临时目录里的孤儿文件：进程崩溃残留的，以及 Windows 上因为文件仍被下载流

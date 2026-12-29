@@ -824,13 +824,13 @@ pub async fn get_app_paths(app_handle: tauri::AppHandle) -> AppResult<AppPaths> 
     let path_resolver = app_handle.path();
 
     // 优先使用新的存储路径
-    let (data_dir, log_dir) = if let Ok(config) = storage::get_storage_config() {
-        (
+    let (data_dir, log_dir) = match storage::get_storage_config() {
+        Ok(config) => (
             config.data_dir.to_string_lossy().to_string(),
             config.logs_dir.to_string_lossy().to_string(),
-        )
-    } else {
-        (
+        ),
+        Err(e) if crate::profile::IS_DEV => return Err(e),
+        Err(_) => (
             path_resolver
                 .app_data_dir()
                 .map(|p| p.to_string_lossy().to_string())
@@ -839,7 +839,7 @@ pub async fn get_app_paths(app_handle: tauri::AppHandle) -> AppResult<AppPaths> 
                 .app_log_dir()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| "未知".to_string()),
-        )
+        ),
     };
 
     let config_dir = path_resolver
@@ -877,13 +877,13 @@ pub async fn clear_logs(app_handle: tauri::AppHandle) -> AppResult<String> {
     use tauri::Manager;
 
     // 优先使用新的日志路径
-    let log_dir = if let Ok(config) = storage::get_storage_config() {
-        config.logs_dir.clone()
-    } else {
-        let path_resolver = app_handle.path();
-        path_resolver
+    let log_dir = match storage::get_storage_config() {
+        Ok(config) => config.logs_dir.clone(),
+        Err(e) if crate::profile::IS_DEV => return Err(e),
+        Err(_) => app_handle
+            .path()
             .app_log_dir()
-            .map_err(|e| crate::error::AppError::from(format!("无法获取日志目录: {}", e)))?
+            .map_err(|e| crate::error::AppError::from(format!("无法获取日志目录: {}", e)))?,
     };
 
     if !log_dir.exists() {

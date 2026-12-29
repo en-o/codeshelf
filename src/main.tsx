@@ -1,6 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { appName, initAppProfile } from "./utils/appProfile";
+import { errMsg } from "./utils/errMsg";
 import "./styles/index.css";
 
 // 屏蔽 webview 原生右键菜单，统一由应用内菜单接管（components/ui/AppContextMenu）。
@@ -30,8 +32,17 @@ if (!import.meta.env.DEV) {
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => e.preventDefault());
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
+const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
+initAppProfile().then(
+  () => {
+    document.title = `${appName()} - 代码书架`;
+    root.render(
+      <React.StrictMode>
+        <App />
+      </React.StrictMode>
+    );
+  },
+  (error) => {
+    root.render(<p role="alert" className="p-6">无法确认应用版本，已停止初始化。{errMsg(error)}</p>);
+  },
 );

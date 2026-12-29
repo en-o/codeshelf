@@ -1,7 +1,7 @@
 //! 文件管理器右键菜单集成：右键文件夹 →「添加到 CodeShelf」。
 //!
 //! Windows：写用户级注册表（HKCU），不需要管理员权限。
-//! macOS：Finder 右键走 app bundle 的 NSServices 声明（见 src-tauri/Info.plist），
+//! macOS：Finder 右键走正式包的 NSServices 声明（见 src-tauri/Info.release.plist），
 //!        表现为「右键 → 快速操作/服务 → 添加到 CodeShelf」；拖到 Dock 图标
 //!        则走 CFBundleDocumentTypes + RunEvent::Opened。
 //! Linux：各家文件管理器各一套（Nautilus/Dolphin/Thunar），不做。
@@ -14,6 +14,8 @@ use serde::Serialize;
 
 #[cfg(target_os = "macos")]
 mod macos;
+
+const DEV_MENU_NOTE: &str = "开发版不接管系统右键菜单，请在正式版管理。";
 
 #[derive(Debug, Serialize, specta::Type)]
 pub struct ShellContextMenuState {
@@ -28,6 +30,14 @@ pub struct ShellContextMenuState {
 #[tauri::command]
 #[specta::specta]
 pub fn get_shell_context_menu_state() -> AppResult<ShellContextMenuState> {
+    if crate::profile::IS_DEV {
+        return Ok(ShellContextMenuState {
+            supported: false,
+            registered: false,
+            note: DEV_MENU_NOTE.into(),
+        });
+    }
+
     #[cfg(target_os = "windows")]
     {
         Ok(ShellContextMenuState {
@@ -67,6 +77,10 @@ pub fn get_shell_context_menu_state() -> AppResult<ShellContextMenuState> {
 #[tauri::command]
 #[specta::specta]
 pub fn set_shell_context_menu(enabled: bool) -> AppResult<()> {
+    if crate::profile::IS_DEV {
+        return Err(DEV_MENU_NOTE.into());
+    }
+
     #[cfg(target_os = "windows")]
     {
         if enabled {
@@ -100,7 +114,7 @@ pub fn refresh_registration_on_startup() {
     }
 }
 
-/// 注册 Info.plist 中声明的 Finder Service provider，并要求 macOS 立即刷新服务列表。
+/// 注册 Info.release.plist 中声明的 Finder Service provider，并要求 macOS 立即刷新服务列表。
 /// 必须在主线程的 setup 阶段调用。
 pub fn register_macos_finder_service(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]

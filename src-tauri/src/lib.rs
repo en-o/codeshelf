@@ -8,21 +8,36 @@ mod app_setup;
 mod commands;
 pub mod error;
 mod handlers;
-mod keyboard_hook;
-pub mod mcp_gateway;
 pub mod http_body;
 pub mod http_client;
+mod keyboard_hook;
+pub mod mcp_gateway;
 pub mod path_guard;
 pub mod process_guard;
+mod profile;
 mod storage;
 
 use tauri::RunEvent;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    if !profile::IS_DEV && context.config().identifier == profile::DEV_ID {
+        eprintln!("开发版配置与正式构建不匹配，已停止启动。请使用 npm run tauri build -- --debug");
+        std::process::exit(1);
+    }
+    if profile::IS_DEV {
+        // 单实例插件和 WebView 都在 setup 之前使用应用标识。
+        profile::configure_dev(context.config_mut());
+        context.package_info_mut().name = profile::APP_NAME.into();
+        if let Err(error) = storage::init_storage() {
+            eprintln!("CodeShelf Dev 无法初始化独立数据目录，已停止启动：{error}");
+            std::process::exit(1);
+        }
+    }
     let specta_builder = handlers::make_builder();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // 单实例插件：防止重复打开应用。
         // 开发模式和正式版使用不同的标识符，可以并行运行。
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -32,8 +47,13 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_shell::init());
+    let builder = if profile::IS_DEV {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    };
+    builder
         .plugin(tauri_plugin_process::init())
         .invoke_handler(specta_builder.invoke_handler())
         .setup(move |app| {
@@ -47,11 +67,11 @@ pub fn run() {
                 let _ = window.hide();
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
             // macOS：Finder 右键「打开方式 → CodeShelf」和拖到 Dock 图标都走这里。
-            // 声明见 src-tauri/Info.plist 的 CFBundleDocumentTypes。
+            // 声明见 src-tauri/Info.release.plist 的 CFBundleDocumentTypes。
             // 只在打包后的 .app 里生效，`tauri dev` 下不会触发。
             #[cfg(target_os = "macos")]
             if let RunEvent::Opened { urls } = &event {

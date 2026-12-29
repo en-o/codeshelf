@@ -5,6 +5,7 @@ import { Link2, CheckCircle2, XCircle, ArrowDown, ArrowUp, AlertTriangle } from 
 import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import { showToast } from "@/components/ui";
 import { errMsg } from "@/utils/errMsg";
+import { isDevApp } from "@/utils/appProfile";
 
 interface AppSettings {
   chat_bridge_enabled?: boolean;
@@ -224,7 +225,7 @@ export function ChatBridgeSettings({ onClose, onStatusChange }: ChatBridgeSettin
           客户端标识（clientId，用于中继区分哪台设备）
           <input
             className="mt-1 w-full border border-gray-200 rounded px-2.5 py-1.5 text-sm font-mono"
-            placeholder="codeshelf-默认"
+            placeholder={isDevApp ? "codeshelf-dev" : "codeshelf"}
             value={clientId}
             onChange={(e) => setClientId(e.target.value)}
             onBlur={() => void save({ bridge_client_id: clientId.trim() })}

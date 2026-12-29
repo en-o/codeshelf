@@ -20,6 +20,7 @@ import { useEditorsStore, TerminalConfig } from "@/stores/editorsStore";
 import { useProjectsStore } from "@/stores/projectsStore";
 import { DEFAULT_APP_SHORTCUTS } from "@/hooks/useAppShortcuts";
 import { getDefaultEditor } from "@/utils/editor";
+import { isDevApp } from "@/utils/appProfile";
 import { PageHeader } from "@/components/common";
 import { EditorSettings } from "./EditorSettings";
 import { TerminalSettings } from "./TerminalSettings";
@@ -101,7 +102,7 @@ export function SettingsPage() {
     const [mcpRes, appRes, shellRes] = await Promise.allSettled([
       invoke<{ running?: boolean }>("mcp_gateway_status"),
       invoke<{ chat_bridge_enabled?: boolean }>("get_app_settings"),
-      invoke<{ supported?: boolean; registered?: boolean }>("get_shell_context_menu_state"),
+      isDevApp ? null : invoke<{ supported?: boolean; registered?: boolean }>("get_shell_context_menu_state"),
     ]);
 
     setLiveStatus({
@@ -174,7 +175,7 @@ export function SettingsPage() {
         id: "shortcuts",
         group: "常规与外观",
         title: "快捷键",
-        description: "全局与窗口内快捷键绑定、内置快捷键速查",
+        description: isDevApp ? "开发版快捷键仅在当前窗口生效" : "全局与窗口内快捷键绑定、内置快捷键速查",
         keywords: "快捷键 热键 shortcut keybinding 全局 command ctrl",
         icon: Keyboard,
         badge: {
@@ -274,7 +275,7 @@ export function SettingsPage() {
         description: "系统依赖检测、数据与日志目录管理、开源协议",
         keywords: "关于 依赖 git node 日志 目录 存储 清除 开源 about",
         icon: Info,
-        badge: { text: "CodeShelf", tone: "default" },
+        badge: { text: isDevApp ? "开发版" : "CodeShelf", tone: "default" },
       },
     ],
     [
@@ -294,8 +295,11 @@ export function SettingsPage() {
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
+    const available = isDevApp
+      ? items.filter((item) => item.id !== "update" && item.id !== "shellIntegration")
+      : items;
+    if (!q) return available;
+    return available.filter(
       (item) =>
         item.title.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q) ||
@@ -378,7 +382,7 @@ export function SettingsPage() {
         subtitle="自定义外观、开发工具、快捷键与外部集成"
         sticky={false}
         onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
-        actions={
+        actions={!isDevApp && (
           <button
             type="button"
             onClick={() => {
@@ -393,7 +397,7 @@ export function SettingsPage() {
             <span>检查更新</span>
             <span className="text-[11px] text-gray-400 font-mono">v{appVersion}</span>
           </button>
-        }
+        )}
       />
 
       <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
@@ -410,7 +414,7 @@ export function SettingsPage() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜索设置项（如 更新、终端、MCP）"
+                placeholder="搜索设置项（如 外观、终端、MCP）"
                 className="w-full pl-7 pr-7 py-1 text-xs bg-gray-50 border border-gray-200 rounded-lg text-gray-900 placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
               />
               {searchQuery && (

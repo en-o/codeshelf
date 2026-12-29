@@ -4,6 +4,7 @@ import { ExternalLink, Server } from "lucide-react";
 import { showToast } from "@/components/ui";
 import { confirmDialog } from "@/components/common/useConfirm";
 import { errMsg } from "@/utils/errMsg";
+import { isDevApp } from "@/utils/appProfile";
 import {
   ClientAuthGuide,
   ConfigBlock,
@@ -70,9 +71,9 @@ export function McpGatewaySettings({ onClose, onStatusChange }: McpGatewaySettin
   }
 
   async function handleStart() {
-    await startGateway();
+    const settings = await startGateway();
     onStatusChange?.();
-    if (activeKeys.length === 0) {
+    if (activeKeys.length === 0 && settings?.mcp_gateway_keys?.some(isActiveKey)) {
       showToast("info", "已自动生成访问密钥", "网关不允许无鉴权运行，可在下方密钥列表查看并复制");
     }
   }
@@ -127,6 +128,12 @@ export function McpGatewaySettings({ onClose, onStatusChange }: McpGatewaySettin
           </button>
         )}
       </div>
+
+      {isDevApp && (
+        <p className="text-sm text-amber-700 dark:text-amber-300">
+          开发版重启后需手动启动网关。若正式版已占用端口，请为开发版选择其他端口。
+        </p>
+      )}
 
       <GatewayStatusCard
         status={status}

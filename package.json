@@ -11,7 +11,7 @@
     "resume-agent:prepare-sidecar": "node scripts/prepare-resume-agent-sidecar.mjs",
     "resume-agent:test": "npm run resume-agent:build && node --test src-node/resume-agent/dist/**/*.test.js",
     "preview": "vite preview",
-    "tauri": "tauri",
+    "tauri": "node scripts/tauri.mjs",
     "verify:release": "bash scripts/verify-release.sh",
     "build:portable": "scripts\\build-portable.bat"
   },

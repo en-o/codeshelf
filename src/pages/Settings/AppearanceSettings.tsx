@@ -2,6 +2,7 @@ import { Sun, Moon, Monitor, Dock } from "lucide-react";
 import { useSettingsStore, type Theme } from "@/stores/settingsStore";
 import { displayKeys } from "@/hooks/useAppShortcuts";
 import { IS_MAC } from "@/utils/platform";
+import { isDevApp } from "@/utils/appProfile";
 
 interface AppearanceSettingsProps {
   onClose?: () => void;
@@ -86,7 +87,7 @@ export function AppearanceSettings({ onClose }: AppearanceSettingsProps) {
                 <div className="text-sm font-medium text-gray-900">在 Dock 显示图标</div>
                 <div className="text-xs text-gray-500 mt-0.5">
                   开启后 Dock 会常驻图标，点击即可唤起窗口。菜单栏图标被刘海或其他图标挤掉时建议开启；
-                  关闭时也可通过 Spotlight / 启动台再次打开应用，或使用全局快捷键 {showWindowShortcut} 显示/隐藏窗口。
+                  {isDevApp ? "关闭后可从开发版托盘菜单唤起窗口。" : `关闭时也可通过 Spotlight / 启动台再次打开应用，或使用全局快捷键 ${showWindowShortcut} 显示/隐藏窗口。`}
                 </div>
               </div>
             </div>

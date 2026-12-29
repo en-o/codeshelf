@@ -15,7 +15,7 @@ use tokio::sync::{oneshot, Mutex};
 use tower_http::cors::CorsLayer;
 
 use crate::commands::api_chat::{execute_api_endpoint, list_api_endpoints};
-use crate::storage::{self, ApiEndpoint, AppSettings, McpGatewayKey};
+use crate::storage::{ApiEndpoint, AppSettings, McpGatewayKey};
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -231,7 +231,6 @@ fn fnv1a_checksum(payload: &str) -> String {
 }
 
 async fn start_gateway(host: String, port: u16) -> AppResult<McpGatewayStatus> {
-    storage::init_storage()?;
     let addr: SocketAddr = format!("{}:{}", host, port)
         .parse()
         .map_err(|e| crate::error::AppError::from(format!("invalid HTTP bind address: {}", e)))?;
@@ -250,9 +249,13 @@ async fn start_gateway(host: String, port: u16) -> AppResult<McpGatewayStatus> {
         }
     }
 
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|e| crate::error::AppError::from(format!("HTTP bind failed: {}", e)))?;
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
+        crate::error::AppError::from(if e.kind() == std::io::ErrorKind::AddrInUse {
+            format!("MCP 网关地址 {addr} 已被占用，请更换端口。")
+        } else {
+            format!("MCP 网关监听 {addr} 失败: {e}")
+        })
+    })?;
     let (tx, rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let server = axum::serve(listener, http_router()).with_graceful_shutdown(async {
@@ -793,6 +796,20 @@ fn internal_error<E: ToString>(error: E) -> JsonRpcError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dev_isolation_gateway_does_not_take_occupied_port() {
+        let existing = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = existing.local_addr().unwrap();
+        let error = start_gateway(addr.ip().to_string(), addr.port())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("已被占用"));
+        assert!(!stop_gateway().await.unwrap().running);
+        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (_, peer) = existing.accept().await.unwrap();
+        assert_eq!(client.local_addr().unwrap(), peer);
+    }
 
     /// 校验码必须与前端 `src/pages/Settings/mcpGateway/utils.ts` 的 fnv1a/checksumOf 逐位一致，
     /// 否则自动生成的密钥在 UI 里会被标成「校验码不匹配」。

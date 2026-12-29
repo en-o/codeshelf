@@ -552,6 +552,81 @@ mod tests {
         d
     }
 
+    #[tokio::test]
+    async fn development_migration_restart_and_restore_leave_release_untouched() {
+        use crate::storage::{config::StorageConfig, db::open_pool, write_atomic};
+
+        // 独立连接池和临时根目录，不安装进全局单例，不影响其它测试。
+        let root = tmp("dev");
+        let release = root.join("com.codeshelf.desktop");
+        let data = release.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let old = open_pool(&data.join("codeshelf.db")).await.unwrap();
+        set_schema_version_on(&old, 5).await.unwrap();
+        write_atomic(data.join("app_settings.json"), br#"{"name":"release"}"#).unwrap();
+        let ts = "20261230T000000Z";
+        fs::create_dir(release.join(format!("backup_{ts}"))).unwrap();
+        schedule_restore(&data, ts).unwrap();
+
+        let dev = StorageConfig::development(&root).unwrap();
+        let dev_root = root.join("com.codeshelf.desktop.dev");
+        assert_eq!(dev.data_dir, dev_root.join("data"));
+        assert_eq!(dev.logs_dir, dev_root.join("logs"));
+        assert_eq!(fs::read_dir(&dev.data_dir).unwrap().count(), 0);
+        assert!(list_backup_timestamps(&dev.data_dir).unwrap().is_empty());
+        assert!(schedule_restore(&dev.data_dir, ts).is_err());
+        apply_pending_restore(&dev.data_dir).unwrap();
+
+        let db = open_pool(&dev.db_file()).await.unwrap();
+        sqlx::raw_sql(V1_INITIAL_SQL).execute(&db).await.unwrap();
+        apply_post_v1_migrations(&db, 1).await.unwrap();
+        sqlx::query("INSERT INTO vault_meta VALUES ('name', 'dev')")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(dev.data_dir.join("codeshelf.db-wal").is_file());
+        assert!(dev.data_dir.join("codeshelf.db-shm").is_file());
+        // 与启动迁移一致，在连接池保持打开且没有写入时备份。
+        // 关闭连接后 SQLite 会回收 WAL/SHM，此时遍历目录会和回收操作竞争。
+        write_atomic(dev.app_settings_file(), br#"{"name":"dev"}"#).unwrap();
+        backup_directory(&dev.data_dir, &dev_root.join(format!("backup_{ts}"))).unwrap();
+        db.close().await;
+        write_atomic(dev.app_settings_file(), b"{}").unwrap();
+        schedule_restore(&dev.data_dir, ts).unwrap();
+
+        let restart = StorageConfig::development(&root).unwrap();
+        apply_pending_restore(&restart.data_dir).unwrap();
+        let reopened = open_pool(&restart.db_file()).await.unwrap();
+        let name: String = sqlx::query_scalar("SELECT value FROM vault_meta WHERE key='name'")
+            .fetch_one(&reopened)
+            .await
+            .unwrap();
+        assert_eq!(name, "dev");
+        assert_eq!(
+            fs::read_to_string(restart.app_settings_file()).unwrap(),
+            r#"{"name":"dev"}"#
+        );
+        assert!(!restart.data_dir.join(PENDING_RESTORE_FLAG).exists());
+        reopened.close().await;
+
+        let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&old)
+            .await
+            .unwrap();
+        assert_eq!(version, 5);
+        assert!(!has_table(&old, "vault_meta").await.unwrap());
+        assert_eq!(
+            fs::read_to_string(data.join("app_settings.json")).unwrap(),
+            r#"{"name":"release"}"#
+        );
+        assert_eq!(
+            fs::read_to_string(data.join(PENDING_RESTORE_FLAG)).unwrap(),
+            ts
+        );
+        old.close().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn timestamp_format_is_strict() {
         assert!(validate_timestamp("20260730T041500Z").is_ok());

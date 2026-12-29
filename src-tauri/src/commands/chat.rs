@@ -160,6 +160,9 @@ fn get_app_settings() -> AppResult<AppSettings> {
 }
 
 fn resolve_chat_history_dir() -> AppResult<PathBuf> {
+    if crate::profile::IS_DEV {
+        return get_default_chat_dir();
+    }
     let settings = get_app_settings()?;
     if let Some(dir) = settings.chat_history_dir {
         if dir.trim().is_empty() {
@@ -185,6 +188,9 @@ pub async fn get_chat_history_dir() -> AppResult<String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn migrate_chat_history_dir(new_dir: String) -> AppResult<String> {
+    if crate::profile::IS_DEV {
+        return Err("开发版会话任务仅保存在独立数据目录，不能迁移到外部目录".into());
+    }
     // 注意：迁移到 SQLite 后，这个命令只影响 <session_id>.tasks.json 类的物理文件。
     // chat sessions / messages / compactions 都在主 data_dir/codeshelf.db 里，不受影响。
     let new_path = PathBuf::from(new_dir);

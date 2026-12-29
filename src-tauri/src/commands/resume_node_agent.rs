@@ -721,7 +721,7 @@ fn node_agent_runtime(app: Option<&AppHandle>) -> AppResult<NodeAgentRuntime> {
     let entry_rel = "sidecars/resume-agent/main.cjs";
 
     // productName 目录名：Windows NSIS 可能把资源多套进这一层
-    let product = "CodeShelf";
+    let product = crate::profile::APP_NAME;
     for root in &roots {
         for base in [root.clone(), root.join(product)] {
             let node = base.join(node_rel);

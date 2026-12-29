@@ -375,12 +375,19 @@ pub async fn clear_clipboard_history() -> AppResult<()> {
 #[tauri::command]
 #[specta::specta]
 pub async fn get_clipboard_settings() -> AppResult<ClipboardSettings> {
-    read_settings_file()
+    let mut settings = read_settings_file()?;
+    if crate::profile::IS_DEV {
+        settings.enabled = false;
+    }
+    Ok(settings)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn save_clipboard_settings(settings: ClipboardSettings) -> AppResult<()> {
+    if crate::profile::IS_DEV && settings.enabled {
+        return Err("开发版不采集系统剪贴板历史".into());
+    }
     write_settings_file(&settings)?;
     let max_items = settings.max_items as i64;
     trim_unpinned(max_items).await?;

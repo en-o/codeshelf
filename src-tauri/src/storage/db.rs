@@ -17,13 +17,29 @@ static DB_POOL: OnceCell<SqlitePool> = OnceCell::const_new();
 /// 初始化 SQLite 连接池。`db_path` 不存在会自动创建。
 /// 仅允许调用一次；重复调用会返回错误。
 pub async fn init_db(db_path: &Path) -> AppResult<()> {
-    let url = format!("sqlite://{}", db_path.display());
-    let options = SqliteConnectOptions::from_str(&url)
-        .map_err(|e| crate::error::AppError::from(format!("解析 SQLite URL 失败: {}", e)))?
-        .create_if_missing(true)
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-        .foreign_keys(true)
-        .busy_timeout(std::time::Duration::from_secs(5));
+    let pool = open_pool(db_path).await?;
+    DB_POOL
+        .set(pool)
+        .map_err(|_| "DB pool 已经初始化".to_string())?;
+
+    log::info!("SQLite 已就绪: {:?}", db_path);
+    Ok(())
+}
+
+pub(super) async fn open_pool(db_path: &Path) -> AppResult<SqlitePool> {
+    let options = if crate::profile::IS_DEV {
+        // 严格使用已校验的开发路径，避免将百分号或问号当作 SQLite URL 语法。
+        SqliteConnectOptions::new().filename(db_path)
+    } else {
+        // 正式版保留旧的路径解析，避免升级后打开与原版本不同的数据库。
+        let url = format!("sqlite://{}", db_path.display());
+        SqliteConnectOptions::from_str(&url)
+            .map_err(|e| crate::error::AppError::from(format!("解析 SQLite URL 失败: {}", e)))?
+    }
+    .create_if_missing(true)
+    .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+    .foreign_keys(true)
+    .busy_timeout(std::time::Duration::from_secs(5));
 
     let pool = SqlitePoolOptions::new()
         .max_connections(8)
@@ -42,12 +58,7 @@ pub async fn init_db(db_path: &Path) -> AppResult<()> {
     .await
     .map_err(|e| crate::error::AppError::from(format!("创建 schema_version 表失败: {}", e)))?;
 
-    DB_POOL
-        .set(pool)
-        .map_err(|_| "DB pool 已经初始化".to_string())?;
-
-    log::info!("SQLite 已就绪: {:?}", db_path);
-    Ok(())
+    Ok(pool)
 }
 
 /// 启动失败时的兜底：装一个空的内存库。

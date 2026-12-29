@@ -16,6 +16,7 @@ import {
   Wifi,
 } from "lucide-react";
 import type { ToolType } from "@/types/toolbox";
+import { isDevApp } from "@/utils/appProfile";
 
 export interface ToolCatalogItem {
   id: ToolType;
@@ -96,7 +97,9 @@ export const TOOL_CATALOG: ToolCatalogItem[] = [
   {
     id: "clipboard",
     name: "剪贴板历史",
-    description: "自动记录复制内容，支持搜索、置顶、持久化存储，快捷键快速呼出",
+    get description() {
+      return isDevApp ? "开发版已停用系统剪贴板监控" : "自动记录复制内容，支持搜索、置顶、持久化存储，快捷键快速呼出";
+    },
     keywords: "clipboard copy paste history 剪贴板 复制",
     icon: ClipboardList,
     color: "bg-teal-500",

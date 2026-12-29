@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { commands, type StartupStatus } from "@/bindings";
+import { appName } from "@/utils/appProfile";
 
 /**
  * 启动致命错误的整屏阻断页。
@@ -35,7 +36,7 @@ export function StartupErrorScreen({ status }: { status: StartupStatus }) {
     <div className="app-shell h-screen overflow-auto p-8">
       <div className="mx-auto max-w-2xl space-y-6">
         <div>
-          <h1 className="text-xl font-semibold text-destructive">CodeShelf 无法正常启动</h1>
+          <h1 className="text-xl font-semibold text-destructive">{appName()} 无法正常启动</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             为避免用空数据覆盖你的原始数据，应用已停止加载。请先处理下面的问题，或从备份恢复。
           </p>

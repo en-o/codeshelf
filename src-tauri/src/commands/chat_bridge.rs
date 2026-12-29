@@ -125,11 +125,11 @@ async fn tick(app: &AppHandle, settings: &AppSettings) {
         Some(s) if !s.is_empty() => s,
         _ => return,
     };
-    let client_id = settings
-        .bridge_client_id
-        .as_deref()
-        .unwrap_or("codeshelf")
-        .to_string();
+    // 两个版本手动配置到同一个中继时，默认只拉取各自的消息。
+    let client_id = match settings.bridge_client_id.as_deref() {
+        None | Some("") if crate::profile::IS_DEV => "codeshelf-dev",
+        value => value.unwrap_or("codeshelf"),
+    };
 
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -139,7 +139,7 @@ async fn tick(app: &AppHandle, settings: &AppSettings) {
         Err(_) => return,
     };
 
-    let pending = match fetch_pending(&client, &relay, &client_id).await {
+    let pending = match fetch_pending(&client, &relay, client_id).await {
         Ok(list) => list,
         Err(e) => {
             let _ = app.emit("chat-bridge-event", json!({"kind": "error", "message": e}));
@@ -159,7 +159,7 @@ async fn tick(app: &AppHandle, settings: &AppSettings) {
             Ok(v) => v,
             Err(e) => format!("（桥接回复生成失败：{}）", e),
         };
-        match post_reply(&client, &relay, &client_id, &msg.id, &reply).await {
+        match post_reply(&client, &relay, client_id, &msg.id, &reply).await {
             Ok(_) => {
                 let _ = app.emit(
                     "chat-bridge-event",

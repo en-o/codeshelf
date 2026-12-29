@@ -19,6 +19,7 @@ import { useCopyToClipboard } from "@/hooks/useCopyToClipboard";
 import { showToast, Tip } from "@/components/ui";
 import { confirmDialog } from "@/components/common/useConfirm";
 import { errMsg } from "@/utils/errMsg";
+import { appName } from "@/utils/appProfile";
 
 interface DependencyStatus {
   name: string;
@@ -171,7 +172,7 @@ export function AboutSettings({ onClose }: AboutSettingsProps) {
     <div className="space-y-6">
       {onClose && (
         <div className="flex items-center justify-between pb-3 border-b border-gray-200">
-          <h4 className="text-sm font-semibold text-gray-900">关于 CodeShelf</h4>
+          <h4 className="text-sm font-semibold text-gray-900">关于 {appName()}</h4>
           <button
             onClick={onClose}
             className="text-xs text-gray-500 hover:text-blue-500 transition-colors"
@@ -191,7 +192,7 @@ export function AboutSettings({ onClose }: AboutSettingsProps) {
               CS
             </div>
             <div>
-              <h2 className="text-lg font-bold text-gray-900">CodeShelf</h2>
+              <h2 className="text-lg font-bold text-gray-900">{appName()}</h2>
               <p className="text-xs text-gray-500">代码书架 — 本地项目管理 · AI 助手 · 开发者工具箱</p>
               <p className="text-xs text-blue-500 font-medium mt-1">v{appVersion}</p>
             </div>

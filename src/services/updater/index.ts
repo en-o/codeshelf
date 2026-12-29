@@ -5,6 +5,7 @@ import { exists } from "@tauri-apps/plugin-fs";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openUrl } from "@tauri-apps/plugin-shell";
+import { isDevApp } from "@/utils/appProfile";
 
 export interface UpdateInfo {
   available: boolean;
@@ -49,6 +50,7 @@ export async function getReleaseChannel(): Promise<ReleaseChannel> {
  * 就不用在每个入口各加一处、也不会漏掉以后新增的路径。
  */
 async function checkUpstream(): Promise<Update | null> {
+  if (isDevApp) throw new Error("开发版不支持应用更新");
   const update = await check();
   if (!update) return null;
   const channel = await getReleaseChannel();
@@ -329,6 +331,7 @@ function releasePageUrl(version: string): string {
  * （命名规则万一变了用户能自己找到对的 asset）。
  */
 export async function openCorrectArchDownload(version: string, hostArch: string): Promise<void> {
+  if (isDevApp) throw new Error("开发版不支持应用更新");
   try {
     const dmgUrl = buildCorrectArchDmgUrl(version, hostArch);
     await openUrl(dmgUrl);

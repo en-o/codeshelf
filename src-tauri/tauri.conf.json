@@ -7,7 +7,8 @@
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420",
     "beforeDevCommand": "npm run resume-agent:build && npm run resume-agent:prepare-sidecar && npm run dev",
-    "beforeBuildCommand": "npm run build"
+    "beforeBuildCommand": "npm run build",
+    "beforeBundleCommand": "node scripts/check-release-bundle.mjs"
   },
   "app": {
     "macOSPrivateApi": true,
@@ -54,7 +55,7 @@
       "icons/icon.png"
     ],
     "macOS": {
-      "infoPlist": "Info.plist"
+      "infoPlist": "Info.release.plist"
     }
   },
   "plugins": {

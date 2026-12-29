@@ -9,6 +9,7 @@ use tauri::{
     AppHandle, Emitter, Manager,
 };
 
+use crate::profile::{APP_NAME, IS_DEV};
 use crate::{commands, keyboard_hook, mcp_gateway, storage};
 
 pub fn run_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -16,16 +17,19 @@ pub fn run_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
     init_storage_and_db();
     init_logging(app.handle())?;
     init_tray(app)?;
+    if storage::startup_error().is_some() {
+        // 只保留启动错误页和托盘，避免后台任务继续读写尚未恢复的数据。
+        return Ok(());
+    }
     init_workers(app);
-    init_global_shortcuts(app.handle())?;
-    init_keyboard_hook(app);
-    commands::shell_integration::register_macos_finder_service(app.handle());
-
-    // 启动剪贴板监控（后台任务，无需 manage 返回值）
-    commands::toolbox::clipboard::start_clipboard_monitor(app.handle().clone());
-
-    // 右键菜单若已注册，用当前 exe 路径重写一遍（应用移动/升级后旧路径会失效）
-    commands::shell_integration::refresh_registration_on_startup();
+    install_system_integrations(IS_DEV, || {
+        init_global_shortcuts(app.handle())?;
+        init_keyboard_hook(app);
+        commands::shell_integration::register_macos_finder_service(app.handle());
+        commands::toolbox::clipboard::start_clipboard_monitor(app.handle().clone());
+        commands::shell_integration::refresh_registration_on_startup();
+        Ok(())
+    })?;
 
     // 冷启动路径：应用没在跑时被右键菜单/命令行拉起，参数在 env 里。
     // 热启动路径见 lib.rs 的单实例回调。
@@ -34,6 +38,18 @@ pub fn run_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
 
     println!("Tauri app setup completed with tray icon");
     Ok(())
+}
+
+/// 这些能力共享整个用户会话。尤其剪贴板监控启动时就会读取系统内容，
+/// 因此开发版必须在调用注册函数之前跳过，不能只修改监控设置。
+fn install_system_integrations(
+    is_dev: bool,
+    install: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if is_dev {
+        return Ok(());
+    }
+    install()
 }
 
 /// 处理 `--add-project <路径>`：文件管理器右键菜单和命令行共用的入口。
@@ -222,7 +238,7 @@ fn init_storage_and_db() {
 }
 
 fn try_init_storage_and_db() -> Result<(), String> {
-    let config = storage::init_storage().map_err(|e| format!("数据目录不可用：{}", e))?;
+    let config = storage::get_storage_config().map_err(|e| format!("数据目录不可用：{}", e))?;
     let db_path = config.db_file();
     let data_dir = config.data_dir.clone();
 
@@ -242,19 +258,27 @@ fn try_init_storage_and_db() -> Result<(), String> {
 
 /// 注册 tauri_plugin_log，日志写到 storage 配置的 logs_dir。
 fn init_logging(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let log_dir = if let Ok(config) = storage::get_storage_config() {
-        config.logs_dir.clone()
-    } else {
-        std::env::current_exe()
+    let log_dir = match storage::get_storage_config() {
+        Ok(config) => config.logs_dir.clone(),
+        Err(e) if IS_DEV => return Err(e.into()),
+        Err(_) => std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|p| p.join("logs")))
-            .unwrap_or_else(|| std::path::PathBuf::from("logs"))
+            .unwrap_or_else(|| std::path::PathBuf::from("logs")),
     };
 
-    let _ = std::fs::create_dir_all(&log_dir);
+    let mut logger = tauri_plugin_log::Builder::default();
+    if IS_DEV {
+        // 插件默认还会写一份到系统日志目录。开发版仅保留标准输出和独立日志目录。
+        logger = logger.clear_targets().target(tauri_plugin_log::Target::new(
+            tauri_plugin_log::TargetKind::Stdout,
+        ));
+    } else {
+        let _ = std::fs::create_dir_all(&log_dir);
+    }
 
     app.plugin(
-        tauri_plugin_log::Builder::default()
+        logger
             .level(log::LevelFilter::Info)
             // 日志时间戳用本机时区（默认是 UTC，会与系统时间差几个小时）
             .timezone_strategy(tauri_plugin_log::TimezoneStrategy::UseLocal)
@@ -279,9 +303,14 @@ fn init_logging(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
 /// 构建托盘菜单 + 图标，并绑定事件处理。
 fn init_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+    let (show_label, quit_label) = if IS_DEV {
+        ("显示 CodeShelf Dev", "退出 CodeShelf Dev")
+    } else {
+        ("显示主窗口", "退出程序")
+    };
+    let show = MenuItem::with_id(app, "show", show_label, true, None::<&str>)?;
     let open_logs = MenuItem::with_id(app, "open_logs", "打开日志目录", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
 
     let tool_monitor = MenuItem::with_id(app, "tool_monitor", "系统监控", true, None::<&str>)?;
     let tool_downloader =
@@ -320,14 +349,17 @@ fn init_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let icon =
         Image::from_bytes(include_bytes!("../icons/icon.png")).expect("Failed to load tray icon");
 
-    let _tray = TrayIconBuilder::new()
+    let mut tray = TrayIconBuilder::new()
         .icon(icon)
-        .tooltip("CodeShelf - 代码书架")
+        .tooltip(format!("{APP_NAME} - 代码书架"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(handle_tray_menu_event)
-        .on_tray_icon_event(handle_tray_icon_event)
-        .build(app)?;
+        .on_tray_icon_event(handle_tray_icon_event);
+    if IS_DEV {
+        tray = tray.title("Dev");
+    }
+    tray.build(app)?;
 
     Ok(())
 }
@@ -384,9 +416,13 @@ pub fn focus_main_window(app: &AppHandle) {
 /// 日志目录与 init_logging 一致（storage 配置的 logs_dir）。
 fn open_logs_dir(app: &AppHandle) {
     let _ = app;
-    let log_dir = storage::get_storage_config()
-        .map(|c| c.logs_dir.clone())
-        .unwrap_or_else(|_| std::path::PathBuf::from("logs"));
+    let log_dir = match storage::get_storage_config() {
+        Ok(config) => config.logs_dir.clone(),
+        Err(e) => {
+            log::error!("无法获取日志目录: {e}");
+            return;
+        }
+    };
     let _ = std::fs::create_dir_all(&log_dir);
     if let Err(e) = open_path_in_file_manager(&log_dir) {
         log::error!("打开日志目录失败 ({}): {}", log_dir.display(), e);
@@ -429,12 +465,14 @@ fn init_workers(app: &mut tauri::App) {
         app.manage(std::sync::Arc::new(tokio::sync::RwLock::new(handle)));
     }
 
-    // 按设置启动内置 MCP Gateway（CodeShelf 面板的一部分）
-    tauri::async_runtime::spawn(async {
-        if let Err(e) = mcp_gateway::apply_settings_from_storage().await {
-            eprintln!("MCP Gateway 初始化失败: {}", e);
-        }
-    });
+    // 开发版只响应手动启动，不自动占用上次测试的端口。
+    if !IS_DEV {
+        tauri::async_runtime::spawn(async {
+            if let Err(e) = mcp_gateway::apply_settings_from_storage().await {
+                eprintln!("MCP Gateway 初始化失败: {}", e);
+            }
+        });
+    }
 }
 
 /// macOS/Linux 全局快捷键插件。Windows 走自己的 keyboard hook（见 init_keyboard_hook）。
@@ -485,7 +523,26 @@ fn init_keyboard_hook(app: &tauri::App) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_add_project_arg;
+    use super::{install_system_integrations, parse_add_project_arg};
+
+    #[test]
+    fn dev_isolation_keeps_existing_desktop_integrations() {
+        let mut shortcut_owner = None;
+        let mut clipboard_readers = Vec::new();
+        let mut menu_owner = None;
+        for (is_dev, name) in [(false, "release"), (true, "dev"), (true, "dev")] {
+            install_system_integrations(is_dev, || {
+                shortcut_owner = Some(name);
+                clipboard_readers.push(name);
+                menu_owner = Some(name);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(shortcut_owner, Some("release"));
+        assert_eq!(clipboard_readers, ["release"]);
+        assert_eq!(menu_owner, Some("release"));
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "CodeShelf Dev",
+  "identifier": "com.codeshelf.desktop.dev",
+  "mainBinaryName": "codeshelf-dev",
+  "build": { "beforeBundleCommand": null },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "macOS": { "infoPlist": null },
+    "windows": { "nsis": { "installerHooks": null } }
+  },
+  "plugins": { "updater": null }
+}

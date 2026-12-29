@@ -113,6 +113,11 @@ fn count_conflicts(legacy: &Path, current: &Path) -> u32 {
 #[tauri::command]
 #[specta::specta]
 pub fn detect_legacy_windows_data() -> AppResult<Vec<LegacyDataCandidate>> {
+    // 开发版不扫描安装目录的上层，也不向用户展示正式版历史数据。
+    if crate::profile::IS_DEV {
+        return Ok(Vec::new());
+    }
+
     // macOS 用系统数据目录、Linux 用 XDG 目录（AUD-023），都不存在这个嵌套问题
     #[cfg(not(target_os = "windows"))]
     {
@@ -217,6 +222,10 @@ fn copy_missing(
 #[tauri::command]
 #[specta::specta]
 pub fn migrate_legacy_windows_data(from: String) -> AppResult<u32> {
+    if crate::profile::IS_DEV {
+        return Err("开发版不允许迁入正式版历史数据".into());
+    }
+
     let config = super::get_storage_config()?;
     let current = config.data_dir.clone();
     std::fs::create_dir_all(&current)

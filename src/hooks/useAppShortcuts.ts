@@ -6,6 +6,7 @@ import { useUiStore } from "@/stores/uiStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { showToast } from "@/components/ui/Toast";
 import { IS_MAC } from "@/utils/platform";
+import { isDevApp } from "@/utils/appProfile";
 import type { AppShortcutBinding } from "@/types";
 import type { ToolType } from "@/types/toolbox";
 
@@ -559,6 +560,7 @@ export function useAppShortcuts() {
   // 依赖 globalShortcutsKey（基于内容的稳定 key），而非 appShortcuts 引用
   // 这样 initializeApp/ensureAppShortcuts 多次 setAppShortcuts 不会重复注册
   useEffect(() => {
+    if (isDevApp) return;
     registerGlobalShortcuts(appShortcutsRef.current);
 
     const unlistenPromise = listen<string>("global-shortcut-event", (event) => {

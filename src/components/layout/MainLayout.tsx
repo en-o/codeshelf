@@ -4,12 +4,16 @@ import { useUiStore } from "@/stores/uiStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { getVersion } from "@tauri-apps/api/app";
 import { useState } from "react";
+import { useAppShortcuts } from "@/hooks/useAppShortcuts";
+import { appName } from "@/utils/appProfile";
 
 interface MainLayoutProps {
   children: (currentPage: string) => ReactNode;
 }
 
 export function MainLayout({ children }: MainLayoutProps) {
+  // 快捷键初始化会保存默认配置，只能在启动状态与存储检查通过后运行。
+  useAppShortcuts();
   const theme = useSettingsStore((s) => s.theme);
   const sidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
   const currentPage = useUiStore((s) => s.currentPage);
@@ -41,7 +45,7 @@ export function MainLayout({ children }: MainLayoutProps) {
 
         <footer className="re-footer">
           <p>
-            <span className="font-semibold text-gray-700 dark:text-gray-300">CodeShelf v{appVersion}</span> | 代码书架 - 本地项目管理工具 | 基于 Tauri + React + TypeScript
+            <span className="font-semibold text-gray-700 dark:text-gray-300">{appName()} v{appVersion}</span> | 代码书架 - 本地项目管理工具 | 基于 Tauri + React + TypeScript
           </p>
         </footer>
       </div>

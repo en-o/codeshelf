@@ -5,6 +5,7 @@ import { useAiProvidersStore } from "@/stores/aiProvidersStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { PageHeader } from "@/components/common";
 import { Tip } from "@/components/ui";
+import { isDevApp } from "@/utils/appProfile";
 import { ChatOverlay } from "./components/ChatOverlay";
 
 export function AiProvidersPage() {
@@ -23,12 +24,14 @@ export function AiProvidersPage() {
         onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
         actions={
           <>
-            <button
-              className="text-xs text-blue-600 hover:text-blue-700 underline underline-offset-2"
-              onClick={() => settingsRef.current?.openHistoryModal()}
-            >
-              会话历史路径
-            </button>
+            {!isDevApp && (
+              <button
+                className="text-xs text-blue-600 hover:text-blue-700 underline underline-offset-2"
+                onClick={() => settingsRef.current?.openHistoryModal()}
+              >
+                会话历史路径
+              </button>
+            )}
             <button
               className="px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-500 text-white hover:bg-blue-600"
               onClick={() => settingsRef.current?.openCreateDrawer()}

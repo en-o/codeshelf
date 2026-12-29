@@ -5,6 +5,7 @@ import { Button, showToast, Tip } from "@/components/ui";
 import { confirmDialog } from "@/components/common/useConfirm";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { IS_MAC, IS_WINDOWS } from "@/utils/platform";
+import { isDevApp } from "@/utils/appProfile";
 import { errMsg } from "@/utils/errMsg";
 import {
   DEFAULT_APP_SHORTCUTS,
@@ -224,7 +225,7 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
           return (
             <div key={group.label}>
               <h4 className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-2">
-                {group.label}
+                {isDevApp && group.label === "全局" ? "窗口" : group.label}
               </h4>
               <div className="border border-gray-200 rounded-xl overflow-hidden divide-y divide-gray-100 bg-white">
                 {groupShortcuts.map((shortcut) => (
@@ -301,25 +302,27 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
                         </Tip>
                       )}
 
-                      <Tip
-                        label={shortcut.global ? "全局快捷键（已开启）" : "仅窗口内生效"}
-                        hint={
-                          shortcut.global
-                            ? "最小化或藏入托盘时也能触发，点击改为仅窗口内"
-                            : "点击设为全局，后台或托盘状态下也可直接触发"
-                        }
-                      >
-                        <button
-                          onClick={() => toggleGlobal(shortcut.id)}
-                          className={`p-1.5 rounded transition-colors ${
+                      {!isDevApp && (
+                        <Tip
+                          label={shortcut.global ? "全局快捷键（已开启）" : "仅窗口内生效"}
+                          hint={
                             shortcut.global
-                              ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 hover:bg-emerald-100 dark:hover:bg-emerald-900"
-                              : "text-gray-400 hover:text-gray-600 hover:bg-gray-100"
-                          }`}
+                              ? "最小化或藏入托盘时也能触发，点击改为仅窗口内"
+                              : "点击设为全局，后台或托盘状态下也可直接触发"
+                          }
                         >
-                          <Globe size={13} />
-                        </button>
-                      </Tip>
+                          <button
+                            onClick={() => toggleGlobal(shortcut.id)}
+                            className={`p-1.5 rounded transition-colors ${
+                              shortcut.global
+                                ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 hover:bg-emerald-100 dark:hover:bg-emerald-900"
+                                : "text-gray-400 hover:text-gray-600 hover:bg-gray-100"
+                            }`}
+                          >
+                            <Globe size={13} />
+                          </button>
+                        </Tip>
+                      )}
 
                       <Tip label={shortcut.enabled ? "已启用，点击禁用" : "已禁用，点击启用"}>
                         <button
@@ -376,7 +379,10 @@ export function ShortcutSettings({ onClose }: ShortcutSettingsProps) {
 
       <p className="text-xs text-gray-500">
         {IS_MAC ? "macOS 下 Ctrl 自动映射为 Command 键。" : ""}
-        点击 <Globe size={11} className="inline -mt-0.5 text-emerald-500" /> 可将快捷键设为全局，最小化或托盘状态下也能触发。在输入框中不会触发窗口内快捷键。
+        {isDevApp ? "开发版不注册系统全局快捷键。" : (
+          <>点击 <Globe size={11} className="inline -mt-0.5 text-emerald-500" /> 可将快捷键设为全局，最小化或托盘状态下也能触发。</>
+        )}
+        在输入框中不会触发窗口内快捷键。
       </p>
     </div>
   );

@@ -1,5 +1,5 @@
 import { useEffect, useState, lazy, Suspense } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { MainLayout } from "@/components/layout";
 import { ToastContainer, UpdateNotification, ShortcutQuickLookup, ClipboardQuickAccess, AppContextMenu, CommandPalette, showToast } from "@/components/ui";
@@ -23,7 +23,9 @@ import { useNotificationsStore } from "@/stores/notificationsStore";
 import { useProjectsStore } from "@/stores/projectsStore";
 import { useSettingsStore, type Theme } from "@/stores/settingsStore";
 import { useUiStore } from "@/stores/uiStore";
-import { useAppShortcuts, recoverMainWindow } from "@/hooks/useAppShortcuts";
+import { recoverMainWindow } from "@/hooks/useAppShortcuts";
+import { isDevApp } from "@/utils/appProfile";
+import { errMsg } from "@/utils/errMsg";
 import type { Project, Notification, AppShortcutBinding, AiProviderConfig } from "@/types";
 import type { ToolType } from "@/types/toolbox";
 
@@ -133,7 +135,7 @@ async function initializeApp() {
       viewMode: (settings.view_mode || "grid") as "grid" | "list",
       sidebarCollapsed: settings.sidebar_collapsed || false,
       scanDepth: settings.scan_depth || 3,
-      autoUpdate: settings.auto_update !== false,
+      autoUpdate: !isDevApp && settings.auto_update !== false,
       chatHistoryDir: settings.chat_history_dir,
       showDockIcon: settings.show_dock_icon === true,
       appShortcuts: appShortcuts || [],
@@ -179,16 +181,21 @@ function AppContent() {
   // 数据目录不可写 / 库打不开 / 迁移失败时继续加载，等于用空状态覆盖用户数据。
   useEffect(() => {
     (async () => {
-      const status = await invoke<StartupStatus>("get_startup_status").catch(() => null);
-      if (status?.fatalError) {
+      if (!isTauri()) return initializeApp();
+      const status = await invoke<StartupStatus>("get_startup_status").catch((error): StartupStatus => ({
+        fatalError: `无法确认启动状态，已停止加载。\n${errMsg(error)}`,
+        restoreError: null,
+        dataDir: "",
+        logsDir: "",
+        backups: [],
+      }));
+      if (status.fatalError) {
         setStartupError(status);
         return;
       }
       initializeApp();
     })();
   }, []);
-
-  useAppShortcuts();
 
   // 监听托盘菜单工具箱导航事件
   useEffect(() => {
@@ -291,7 +298,7 @@ function AppContent() {
         </MainLayout>
       </div>
       <ToastContainer />
-      <UpdateNotification />
+      {!isDevApp && <UpdateNotification />}
       <ShortcutQuickLookup />
       <ClipboardQuickAccess />
       <CommandPalette />

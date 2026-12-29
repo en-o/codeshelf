@@ -1,10 +1,10 @@
-// 存储配置
-// - macOS: ~/Library/Application Support/com.codeshelf.desktop/ (避免更新时 .app bundle 被替换导致数据丢失)
-// - Windows/Linux: 安装目录下的 data 和 logs 文件夹
+// 开发版的 data、logs、backup_* 全部位于独立的用户数据根目录。
+// 正式版保留 macOS、Windows、Linux 原有的目录选择和迁移策略。
 
 use crate::error::AppResult;
+use crate::profile::{DEV_ID, IS_DEV};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// 存储配置（全局单例）
@@ -21,18 +21,12 @@ pub struct StorageConfig {
 ///
 /// 不看 permissions 位：只读挂载（AppImage、squashfs）下权限位可能是 0755，
 /// 真正写的时候才会失败。所以直接试着创建一个临时文件。
-///
-/// `allow(dead_code)`：非 Linux 平台不调用它，但**故意保持编译**（见 `linux_base_dir`）。
-#[allow(dead_code)]
-fn is_writable(dir: &std::path::Path) -> bool {
+fn is_writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".codeshelf-write-probe-{}", std::process::id()));
-    match fs::File::create(&probe) {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
+    fs::File::create_new(&probe)
+        .map(drop)
+        .and_then(|_| fs::remove_file(&probe))
+        .is_ok()
 }
 
 /// 用户数据目录下的应用目录（XDG / Application Support / AppData）。
@@ -67,8 +61,49 @@ fn linux_base_dir(exe_dir: Option<PathBuf>) -> AppResult<PathBuf> {
 }
 
 impl StorageConfig {
-    /// 创建存储配置
-    pub fn new() -> AppResult<Self> {
+    fn from_base(base: &Path) -> Self {
+        Self {
+            data_dir: base.join("data"),
+            logs_dir: base.join("logs"),
+        }
+    }
+
+    /// 必须先检查父目录，再创建下一级，避免通过已有链接写进正式数据目录。
+    pub(super) fn development(user_data: &Path) -> AppResult<Self> {
+        if !user_data.is_absolute() {
+            return Err("无法确定开发版的独立数据目录".into());
+        }
+        let base = user_data.join(DEV_ID);
+        let config = Self::from_base(&base);
+        for dir in [&base, &config.data_dir, &config.logs_dir] {
+            fs::create_dir_all(dir)
+                .map_err(|e| format!("创建开发版目录 {} 失败：{}", dir.display(), e))?;
+            if fs::symlink_metadata(dir)?.file_type().is_symlink() {
+                return Err(format!("开发版目录不能是符号链接：{}", dir.display()).into());
+            }
+            // SQLite 主库及 WAL/SHM、JSON、恢复标记、日志和备份入口都不能指向目录外。
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_symlink() {
+                    return Err(
+                        format!("开发版数据包含符号链接：{}", entry.path().display()).into(),
+                    );
+                }
+            }
+            if !is_writable(dir) {
+                return Err(format!("开发版目录不可写：{}", dir.display()).into());
+            }
+        }
+        Ok(config)
+    }
+
+    fn new() -> AppResult<Self> {
+        // 在检查安装目录或旧数据之前就确定环境。开发版初始化失败时直接阻断启动。
+        if IS_DEV {
+            let user_data = dirs::data_dir().ok_or("无法获取开发版用户数据目录")?;
+            return Self::development(&user_data);
+        }
+
         // macOS: 使用系统标准路径，避免更新时 .app bundle 被替换导致数据丢失
         #[cfg(target_os = "macos")]
         let base_dir = dirs::data_dir()
@@ -111,10 +146,9 @@ impl StorageConfig {
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let base_dir = user_data_base()?;
 
-        Ok(Self {
-            data_dir: base_dir.join("data"),
-            logs_dir: base_dir.join("logs"),
-        })
+        let config = Self::from_base(&base_dir);
+        config.ensure_dirs()?;
+        Ok(config)
     }
 
     /// 确保目录存在
@@ -267,16 +301,16 @@ impl StorageConfig {
     }
 }
 
-/// 把 project_id 之类的标识符压成可以安全做文件名的形式：
-/// 只保留字母、数字、`-`、`_`，其它字符替换为 `_`。
 /// 初始化存储配置
 pub fn init_storage() -> AppResult<&'static StorageConfig> {
+    if let Some(config) = STORAGE_CONFIG.get() {
+        return Ok(config);
+    }
     let config = StorageConfig::new()?;
-    config.ensure_dirs()?;
 
     // macOS: 从旧位置(.app bundle 内)迁移数据到新位置
     #[cfg(target_os = "macos")]
-    {
+    if !IS_DEV {
         if let Ok(exe_path) = std::env::current_exe() {
             if let Some(exe_dir) = exe_path.parent() {
                 let old_data = exe_dir.join("data");
@@ -348,18 +382,62 @@ fn migrate_dir(src: &std::path::Path, dst: &std::path::Path) -> AppResult<()> {
 
 /// 获取存储配置
 pub fn get_storage_config() -> AppResult<&'static StorageConfig> {
-    match STORAGE_CONFIG.get() {
-        Some(config) => Ok(config),
-        None => {
-            // 未初始化，尝试初始化
-            init_storage()
-        }
-    }
+    init_storage()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn development_requires_its_own_writable_root() {
+        assert!(StorageConfig::development(Path::new("relative")).is_err());
+        let root = crate::storage::unique_test_dir("codeshelf-dev-invalid");
+        fs::create_dir(&root).unwrap();
+        let dev = root.join(DEV_ID);
+        // 用普通文件占住 logs，在拥有管理员权限的构建机上也能稳定复现创建失败。
+        fs::create_dir(&dev).unwrap();
+        fs::write(dev.join("logs"), "blocked").unwrap();
+        assert!(StorageConfig::development(&root).is_err());
+        // 即使目录已经存在，仍要能创建文件。探针冲突时不能覆盖已有文件。
+        fs::remove_file(dev.join("logs")).unwrap();
+        let occupied = dev.join(format!(".codeshelf-write-probe-{}", std::process::id()));
+        fs::write(&occupied, "keep").unwrap();
+        assert!(StorageConfig::development(&root).is_err());
+        assert_eq!(fs::read_to_string(occupied).unwrap(), "keep");
+        assert!(!root.join("com.codeshelf.desktop").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn development_rejects_links_to_release_before_opening_files() {
+        use std::os::unix::fs::symlink;
+        let root = crate::storage::unique_test_dir("codeshelf-dev-links");
+        let release = root.join("com.codeshelf.desktop");
+        let dev = root.join(DEV_ID);
+        fs::create_dir_all(&release).unwrap();
+        symlink(&release, &dev).unwrap();
+        assert!(StorageConfig::development(&root).is_err());
+        assert_eq!(fs::read_dir(&release).unwrap().count(), 0);
+        fs::remove_file(&dev).unwrap();
+        let config = StorageConfig::development(&root).unwrap();
+        for path in [
+            config.db_file(),
+            config.app_settings_file(),
+            config.data_dir.join(".pending_restore"),
+            config.logs_dir.join("app.log"),
+        ] {
+            symlink(release.join("untouched"), &path).unwrap();
+            assert!(StorageConfig::development(&root).is_err());
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(&config.data_dir).unwrap();
+        symlink(&release, &config.data_dir).unwrap();
+        assert!(StorageConfig::development(&root).is_err());
+        assert_eq!(fs::read_dir(&release).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     /// `linux_base_dir` 的分支逻辑。之所以能在 macOS 上测，正是因为这个函数
     /// 没有藏在 `#[cfg(target_os = "linux")]` 里 —— 藏起来的代码本机一行都不编译。

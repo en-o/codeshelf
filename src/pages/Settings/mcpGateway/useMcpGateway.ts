@@ -57,13 +57,14 @@ export function useMcpGateway() {
     }
     setBusy(true);
     try {
-      await persist({
+      const settings = await persist({
         mcp_gateway_enabled: true,
         mcp_gateway_host: host.trim(),
         mcp_gateway_port: parsedPort,
         mcp_gateway_keys: keys,
       });
       showToast("success", `MCP Gateway 已在 ${host.trim()}:${parsedPort} 启动`);
+      return settings;
     } catch (e) {
       showToast("error", errMsg(e, "启动 MCP Gateway 失败"));
       // 保存可能已落盘但网关被安全闸拦下/停掉，重新拉一次真实状态

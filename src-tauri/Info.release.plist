@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Tauri 打包时会把这个文件合并进 .app 的 Info.plist。
+  仅正式版打包时合并。避免命名为 Info.plist，否则 Tauri 会自动嵌入开发程序。
 
   Finder 的文件夹右键菜单没有稳定的「打开方式」入口，必须声明 NSServices
   并在应用启动时注册 servicesProvider。这里同时保留文件夹 document type，

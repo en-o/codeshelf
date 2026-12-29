@@ -536,6 +536,9 @@ pub fn stop_hook_from_manager(_app: &tauri::AppHandle) {}
 #[tauri::command]
 #[specta::specta]
 pub async fn register_global_shortcuts(shortcuts: Vec<GlobalShortcutBinding>) -> AppResult<()> {
+    if crate::profile::IS_DEV {
+        return Err("开发版不注册全局快捷键".into());
+    }
     let bindings_lock = win::HOOK_SHARED_BINDINGS
         .get()
         .ok_or_else(|| crate::error::AppError::from("键盘钩子未初始化".to_string()))?;
@@ -570,6 +573,12 @@ pub async fn register_global_shortcuts(
     use tauri::Manager;
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+    if crate::profile::IS_DEV {
+        return Err("开发版不注册全局快捷键".into());
+    }
+    let state = app
+        .try_state::<GlobalShortcutState>()
+        .ok_or("全局快捷键未初始化")?;
     let global_shortcut = app.global_shortcut();
 
     // 清除旧注册
@@ -578,7 +587,6 @@ pub async fn register_global_shortcuts(
         .map_err(|e| crate::error::AppError::from(format!("注销快捷键失败: {}", e)))?;
 
     // 更新映射
-    let state = app.state::<GlobalShortcutState>();
     let mut map = state
         .0
         .lock()
@@ -619,11 +627,14 @@ pub async fn unregister_all_global_shortcuts(app: tauri::AppHandle) -> AppResult
     use tauri::Manager;
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+    // 开发版和启动失败时均未加载插件，不访问插件状态。
+    let Some(state) = app.try_state::<GlobalShortcutState>() else {
+        return Ok(());
+    };
     app.global_shortcut()
         .unregister_all()
         .map_err(|e| crate::error::AppError::from(format!("注销快捷键失败: {}", e)))?;
 
-    let state = app.state::<GlobalShortcutState>();
     let mut map = state
         .0
         .lock()

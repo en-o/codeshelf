@@ -15,6 +15,7 @@ import { AnimatedLogo } from "@/components/ui/AnimatedLogo";
 import { NotificationPanel } from "@/components/ui/NotificationPanel";
 import { getDashboardStats } from "@/services/stats";
 import { IS_MAC } from "@/utils/platform";
+import { isDevApp } from "@/utils/appProfile";
 import type { Project } from "@/types";
 
 interface SidebarProps {
@@ -144,6 +145,11 @@ export function Sidebar({ currentPage, onPageChange }: SidebarProps) {
         onMouseLeave={() => setShowLogoPopup(false)}
       >
         <AnimatedLogo size={30} animated={false} /> CodeShelf
+        {isDevApp && (
+          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            Dev
+          </span>
+        )}
 
         {/* 悬浮展开的大图标 */}
         {showLogoPopup && (

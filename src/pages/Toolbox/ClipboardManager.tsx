@@ -17,6 +17,7 @@ import {
 import { listen } from "@tauri-apps/api/event";
 import { ToolPanelHeader } from "./ToolPanelHeader";
 import { showToast } from "@/components/ui/Toast";
+import { isDevApp } from "@/utils/appProfile";
 import {
   getClipboardHistory,
   deleteClipboardEntry,
@@ -184,17 +185,19 @@ export function ClipboardManager({ onBack }: { onBack: () => void }) {
         onBack={onBack}
         actions={
           <div className="flex items-center gap-1">
-            <button
-              onClick={() => setShowSettings(!showSettings)}
-              className={`p-1.5 rounded-md transition-colors ${
-                showSettings
-                  ? "bg-blue-100 dark:bg-blue-900/30 text-blue-600"
-                  : "hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500"
-              }`}
-              title="设置"
-            >
-              <Settings size={16} />
-            </button>
+            {!isDevApp && (
+              <button
+                onClick={() => setShowSettings(!showSettings)}
+                className={`p-1.5 rounded-md transition-colors ${
+                  showSettings
+                    ? "bg-blue-100 dark:bg-blue-900/30 text-blue-600"
+                    : "hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500"
+                }`}
+                title="设置"
+              >
+                <Settings size={16} />
+              </button>
+            )}
             <button
               onClick={handleClearHistory}
               className="p-1.5 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 hover:text-red-500 transition-colors"
@@ -207,6 +210,7 @@ export function ClipboardManager({ onBack }: { onBack: () => void }) {
       />
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {isDevApp && <p className="text-sm text-gray-500">开发版已停用系统剪贴板监控，仍可手动复制和粘贴。</p>}
         {/* 设置面板 */}
         {showSettings && (
           <div className="re-card p-4 space-y-3">
@@ -294,7 +298,7 @@ export function ClipboardManager({ onBack }: { onBack: () => void }) {
           <div className="flex flex-col items-center justify-center py-20 text-gray-400">
             <ClipboardList size={48} className="mb-3 opacity-50" />
             <p className="text-sm">
-              {search || showPinnedOnly ? "没有匹配的记录" : "暂无剪贴板历史，复制内容后将自动记录"}
+              {search || showPinnedOnly ? "没有匹配的记录" : isDevApp ? "暂无剪贴板历史" : "暂无剪贴板历史，复制内容后将自动记录"}
             </p>
           </div>
         ) : (
