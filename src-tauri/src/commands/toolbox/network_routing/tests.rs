@@ -351,10 +351,24 @@ async fn shared_rule_survives_edits_and_disconnect_reauthenticates_without_resto
         let (socket, _) = mock.listener.accept().await.unwrap();
         assert_eq!(rt.status().status, "reconnecting");
         assert!(TcpListener::bind(("127.0.0.1", mock.port)).await.is_err());
-        let session = server::run_stream(mock.ssh.clone(), socket, mock.stub.clone())
+        // 第一次重连在密码认证期间再次掉线，没有收到服务端的认证拒绝。
+        // 应继续重试，第二次重连后仍按编辑后的规则转发。
+        struct DropDuringAuth;
+        impl server::Handler for DropDuringAuth {
+            type Error = russh::Error;
+            async fn auth_password(
+                &mut self,
+                _: &str,
+                _: &str,
+            ) -> Result<server::Auth, Self::Error> {
+                Err(russh::Error::Disconnect)
+            }
+        }
+        let session = server::run_stream(mock.ssh.clone(), socket, DropDuringAuth)
             .await
             .unwrap();
-        tokio::spawn(session);
+        assert!(session.await.is_err());
+        mock.accept().await;
         while rt.status().status != "running" {
             sleep(Duration::from_millis(10)).await;
         }

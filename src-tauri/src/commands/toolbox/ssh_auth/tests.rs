@@ -50,6 +50,76 @@ fn invalid_settings_and_missing_credentials_are_permanent() {
     assert!(!can_retry(&russh::Error::UnsupportedAuthMethod.into()));
 }
 
+#[test]
+fn global_defaults_and_match_sections_are_scoped_to_the_right_host() {
+    let text = "IgnoreUnknown UseKeychain
+        UseKeychain yes
+        Port 2231
+        Host sample alias
+          HostName one.test
+          User local
+          IdentityFile \"fixture one\"
+        Match host two.test
+          HostName two.test
+          User wrong
+          IdentityFile wrong
+          ProxyJump wrong
+        Match host *.test,!two.test
+          IdentityFile shared
+        Match originalhost alias
+          IdentityFile alias-only
+        Host second
+          HostName two.test
+          IdentityFile second
+        Host * !second
+          Port 2222
+          User fallback";
+    let (target, paths) = resolve_alias(text, "sample").unwrap();
+    assert_eq!(target.host, "one.test");
+    assert_eq!(target.user, "local");
+    assert_eq!(target.port, 2231);
+    assert_eq!(
+        paths,
+        [PathBuf::from("fixture one"), PathBuf::from("shared")]
+    );
+    assert_eq!(resolve_alias(text, "alias").unwrap().1.len(), 3);
+    let (second, paths) = resolve_alias(text, "second").unwrap();
+    assert_eq!(second.host, "two.test");
+    assert_eq!(paths, [PathBuf::from("second")]);
+}
+
+#[test]
+fn quoted_patterns_and_explicit_proxy_opt_out_respect_precedence() {
+    let text = r#"Host "sample" "alias"
+        HostName "one.test"
+        IdentityFile "fixture #1" # local
+        ProxyJump none
+    Match host "one.test"
+        Port 2231
+    Host *
+        ProxyJump gateway"#;
+    for alias in ["sample", "alias"] {
+        let (target, paths) = resolve_alias(text, alias).unwrap();
+        assert_eq!(target.port, 2231);
+        assert_eq!(paths, [PathBuf::from("fixture #1")]);
+    }
+}
+
+#[test]
+fn unsupported_conditions_and_active_proxies_fail_before_dialing() {
+    for option in [
+        "Match exec unknown\n HostName other.test",
+        "Include unresolved.conf",
+        "Match host one.test\n ProxyJump gateway",
+        "Match host \"one.test\"\n ProxyCommand tunnel",
+        "Match all\n ProxyCommand tunnel",
+    ] {
+        let text = format!("Host sample\nHostName one.test\nIdentityFile fixture\n{option}");
+        let error = resolve_alias(&text, "sample").err().unwrap();
+        assert!(!can_retry(&error));
+    }
+}
+
 struct TestClient(String, u16);
 impl client::Handler for TestClient {
     type Error = AppError;
@@ -66,10 +136,13 @@ impl server::Handler for TestServer {
         user: &str,
         password: &str,
     ) -> Result<server::Auth, Self::Error> {
-        Ok(if user == "alice" && password == "fixture" {
-            server::Auth::Accept
-        } else {
-            server::Auth::reject()
+        Ok(match (user, password) {
+            ("alice", "fixture") => server::Auth::Accept,
+            (_, "no-more-methods") => server::Auth::Reject {
+                proceed_with_methods: Some(russh::MethodSet::empty()),
+                partial_success: false,
+            },
+            _ => server::Auth::reject(),
         })
     }
 }
@@ -136,6 +209,16 @@ async fn alias_confirmation_and_changed_key_use_the_same_nonstandard_port() {
     )
     .await
     .unwrap();
+    let mut denied = handshake(&target, 1).await.unwrap();
+    let error = authenticate(
+        &mut denied,
+        &target.user,
+        Credentials::Password("no-more-methods".into()),
+    )
+    .await
+    .unwrap_err();
+    assert!(!can_retry(&error));
+    assert!(error.to_string().contains("认证被拒绝"));
     let err = handshake(&target, 2).await.err().unwrap();
     assert!(!can_retry(&err));
     assert!(err.to_string().contains("主机密钥已变更"));

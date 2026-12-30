@@ -33,6 +33,7 @@ impl From<russh::Error> for AppError {
             | SendError | RecvError | IO(_) | Elapsed(_) => {
                 Self::other(format!("SSH 连接中断：{error}"))
             }
+            NoAuthMethod => Self::SshPermanent("SSH 认证被拒绝，服务器没有提供其他认证方式".into()),
             _ => Self::SshPermanent(format!("SSH 协议或认证错误：{error}")),
         }
     }
@@ -77,12 +78,30 @@ fn option(line: &str) -> Option<(&str, &str)> {
     let (key, rest) = line.split_at(line.find(|c: char| c == '=' || c.is_whitespace())?);
     let rest = rest.trim_start();
     let value = rest.strip_prefix('=').unwrap_or(rest).trim_start();
-    let value = if value.starts_with(['"', '\'']) {
-        value
-    } else {
-        value.split_once(" #").map_or(value, |(s, _)| s.trim_end())
-    };
+    let mut quote = None;
+    for (index, ch) in value.char_indices() {
+        match ch {
+            '"' | '\'' if quote.is_none() => quote = Some(ch),
+            _ if quote == Some(ch) => quote = None,
+            '#' if quote.is_none() && value[..index].ends_with(char::is_whitespace) => {
+                return Some((key, value[..index].trim_end()));
+            }
+            _ => {}
+        }
+    }
     Some((key, value))
+}
+
+fn unquote(value: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(inner) = value
+            .strip_prefix(quote)
+            .and_then(|s| s.strip_suffix(quote))
+        {
+            return inner;
+        }
+    }
+    value
 }
 
 pub(super) fn list_host_aliases_from_config() -> AppResult<Vec<String>> {
@@ -91,7 +110,7 @@ pub(super) fn list_host_aliases_from_config() -> AppResult<Vec<String>> {
         if !key.eq_ignore_ascii_case("host") {
             continue;
         }
-        for pattern in value.split_whitespace().take_while(|s| !s.starts_with('#')) {
+        for pattern in value.split_whitespace().map(unquote) {
             if !pattern.contains(['*', '?', '!']) && !aliases.iter().any(|a| a == pattern) {
                 aliases.push(pattern.to_owned());
             }
@@ -139,37 +158,104 @@ impl Target {
     }
 }
 
+// OpenSSH 主机模式只有 * 和 ? 是通配符，[host]:port 中的方括号按原文匹配。
+fn match_host_pattern(pattern: &str, host: &str) -> AppResult<bool> {
+    if !pattern.contains(['*', '?']) {
+        return Ok(pattern.eq_ignore_ascii_case(host));
+    }
+    let pattern = regex::escape(pattern)
+        .replace(r"\*", ".*")
+        .replace(r"\?", ".");
+    let re = regex::Regex::new(&format!(r"(?i)\A{pattern}\z"))
+        .map_err(|e| AppError::SshPermanent(format!("SSH 主机匹配规则无效：{e}")))?;
+    Ok(re.is_match(host))
+}
+
+pub(super) fn match_host_patterns<'a>(
+    patterns: impl Iterator<Item = &'a str>,
+    host: &str,
+) -> AppResult<bool> {
+    let mut included = false;
+    for pattern in patterns {
+        let negative = pattern.strip_prefix('!');
+        if match_host_pattern(negative.unwrap_or(pattern), host)? {
+            if negative.is_some() {
+                return Ok(false);
+            }
+            included = true;
+        }
+    }
+    Ok(included)
+}
+
+// Host 使用原始别名，Match host 使用此前已解析的 HostName。
+// 不执行 Match exec，也不把无法解释的条件内容并入前一个 Host。
+fn match_condition(value: &str, cfg: &russh_config::Config) -> AppResult<bool> {
+    let mut words = value.split_whitespace().map(unquote);
+    match (words.next(), words.next(), words.next()) {
+        (Some(key), None, None) if key.eq_ignore_ascii_case("all") => Ok(true),
+        (Some(key), Some(patterns), None) if key.eq_ignore_ascii_case("host") => {
+            match_host_patterns(patterns.split(','), cfg.host())
+        }
+        (Some(key), Some(patterns), None) if key.eq_ignore_ascii_case("originalhost") => {
+            match_host_patterns(patterns.split(','), &cfg.host_name)
+        }
+        _ => Err(AppError::SshPermanent(
+            "SSH 别名仅支持 Match host、originalhost 或 all，请改用手动填写服务器地址".into(),
+        )),
+    }
+}
+
 fn resolve_alias(text: &str, alias: &str) -> AppResult<(Target, Vec<PathBuf>)> {
-    if alias.trim().is_empty() {
+    let alias = alias.trim();
+    if alias.is_empty() {
         return Err(AppError::SshPermanent("请填写 SSH Host 别名".into()));
     }
-    // russh-config 按空格切分选项，且会将无效 Port 静默当作 22。把这种情况保留为 0，
-    // 让匹配到该 Host 的连接在拨号前报错，不影响无关 Host。
-    let mut normalized = String::new();
-    for (key, value) in text.lines().filter_map(option) {
-        normalized.push_str(key);
-        normalized.push(' ');
-        if key.eq_ignore_ascii_case("port") && value.parse::<u16>().is_err() {
-            normalized.push('0');
-        } else {
-            normalized.push_str(value);
+    // russh-config 0.58 不接受首个 Host 前的全局选项，也不识别 Match 边界。
+    // 按文件顺序只收集直连所需的选项，单值取首次命中，IdentityFile 可累积。
+    let mut cfg = russh_config::Config::default(alias);
+    let mut active = true;
+    let mut paths = Vec::new();
+    let mut proxy = None;
+    for (key, raw) in text.lines().filter_map(option) {
+        let value = unquote(raw);
+        match key.to_ascii_lowercase().as_str() {
+            "host" => active = match_host_patterns(raw.split_whitespace().map(unquote), alias)?,
+            "match" => active = match_condition(raw, &cfg)?,
+            _ if !active => continue,
+            "hostname" => {
+                cfg.host_config
+                    .hostname
+                    .get_or_insert_with(|| value.to_owned());
+            }
+            "user" => {
+                cfg.user.get_or_insert_with(|| value.to_owned());
+            }
+            "port" if cfg.port.is_none() => {
+                cfg.port = Some(
+                    value
+                        .parse()
+                        .map_err(|_| AppError::SshPermanent("SSH 端口必须为 1–65535".into()))?,
+                );
+            }
+            "identityfile" => paths.push(PathBuf::from(value)),
+            "proxyjump" | "proxycommand" => {
+                proxy.get_or_insert(value);
+            }
+            "include" => {
+                return Err(AppError::SshPermanent(
+                    "SSH 别名暂不支持 Include，请手动填写服务器地址和私钥路径".into(),
+                ));
+            }
+            _ => {}
         }
-        normalized.push('\n');
     }
-    let cfg = russh_config::parse(&normalized, alias.trim())
-        .map_err(|e| AppError::SshPermanent(format!("解析 ~/.ssh/config 失败：{e}")))?;
-    for proxy in [&cfg.host_config.proxy_jump, &cfg.host_config.proxy_command]
-        .into_iter()
-        .flatten()
-    {
-        if !proxy.eq_ignore_ascii_case("none") {
-            return Err(AppError::SshPermanent(
-                "SSH 别名暂不支持 ProxyJump 或 ProxyCommand，请选择可直连的主机".into(),
-            ));
-        }
+    if proxy.is_some_and(|value| !value.eq_ignore_ascii_case("none")) {
+        return Err(AppError::SshPermanent(
+            "SSH 别名暂不支持 ProxyJump 或 ProxyCommand，请选择可直连的主机".into(),
+        ));
     }
     let target = Target::new(cfg.host(), cfg.port(), &cfg.user())?;
-    let paths = cfg.host_config.identity_file.unwrap_or_default();
     if paths.is_empty() {
         return Err(AppError::SshPermanent(format!(
             "未找到别名 {alias} 的 IdentityFile，请检查 ~/.ssh/config。别名模式不使用 SSH Agent"
@@ -322,18 +408,33 @@ pub(super) async fn probe<H: client::Handler<Error = AppError> + Send + 'static>
         .map(|_| ())
 }
 
-async fn authenticate<H: client::Handler>(
+// russh 0.60 在认证期间断线和服务端拒绝所有认证方式时都会返回空方法列表。
+// 两条路径都会结束会话。读取退出原因，保留 NoAuthMethod 与网络中断的区别。
+async fn auth_accepted(
+    session: &mut client::Handle<impl client::Handler<Error = AppError>>,
+    result: client::AuthResult,
+) -> AppResult<bool> {
+    match result {
+        client::AuthResult::Success => Ok(true),
+        client::AuthResult::Failure {
+            remaining_methods, ..
+        } if remaining_methods.is_empty() => {
+            session.await?;
+            Err(AppError::other("SSH 认证期间连接中断"))
+        }
+        client::AuthResult::Failure { .. } => Ok(false),
+    }
+}
+
+async fn authenticate<H: client::Handler<Error = AppError>>(
     session: &mut client::Handle<H>,
     user: &str,
     credentials: Credentials,
 ) -> AppResult<()> {
     match credentials {
         Credentials::Password(password) => {
-            if session
-                .authenticate_password(user, password)
-                .await?
-                .success()
-            {
+            let result = session.authenticate_password(user, password).await?;
+            if auth_accepted(session, result).await? {
                 return Ok(());
             }
             Err(AppError::SshPermanent(
@@ -344,7 +445,8 @@ async fn authenticate<H: client::Handler>(
             let hash = session.best_supported_rsa_hash().await?.flatten();
             for key in keys {
                 let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-                if session.authenticate_publickey(user, key).await?.success() {
+                let result = session.authenticate_publickey(user, key).await?;
+                if auth_accepted(session, result).await? {
                     return Ok(());
                 }
             }

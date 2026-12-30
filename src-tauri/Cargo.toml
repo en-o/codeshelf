@@ -84,6 +84,8 @@ docx-rs = "0.4"
 # 这样 Windows 开发机不需要额外安装 NASM/CMake，CI 也少编一个加密栈。
 russh = { version = "0.60", default-features = false, features = ["ring", "flate2", "rsa"] }
 russh-config = "0.58"
+# 匹配 OpenSSH known_hosts 的哈希主机名，复用 russh 的 ring。
+ring = "0.17"
 # SSH 转发可选直连 TLS，复用现有 ring 后端和系统证书信任链。
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls-platform-verifier = "0.6"

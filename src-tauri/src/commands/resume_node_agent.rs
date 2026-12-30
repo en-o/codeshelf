@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 
@@ -638,61 +638,12 @@ fn make_node_runtime(node_executable: PathBuf, entry_script: PathBuf) -> NodeAge
 }
 
 fn node_agent_runtime(app: Option<&AppHandle>) -> AppResult<NodeAgentRuntime> {
-    let cwd = std::env::current_dir()
-        .map_err(|e| AppError::from(format!("获取当前目录失败: {}", e)))?;
+    // 子进程会收到 AI 供应商凭据。正式版只从安装资源和可执行文件所在目录选取程序。
+    let dev_cwd = crate::profile::IS_DEV
+        .then(std::env::current_dir)
+        .transpose()
+        .map_err(|e| AppError::from(format!("获取开发工作目录失败: {e}")))?;
 
-    // 记录所有检查过但未命中的候选路径；最终失败时回给用户，便于定位真实安装布局。
-    let mut attempted: Vec<String> = Vec::new();
-
-    #[cfg(target_os = "windows")]
-    let local_sidecar_candidates = [
-        (
-            cwd.join("src-tauri/resources/sidecars/node/node.exe"),
-            cwd.join("src-tauri/resources/sidecars/resume-agent/main.cjs"),
-        ),
-        (
-            cwd.join("../src-tauri/resources/sidecars/node/node.exe"),
-            cwd.join("../src-tauri/resources/sidecars/resume-agent/main.cjs"),
-        ),
-    ];
-    #[cfg(not(target_os = "windows"))]
-    let local_sidecar_candidates = [
-        (
-            cwd.join("src-tauri/resources/sidecars/node/node"),
-            cwd.join("src-tauri/resources/sidecars/resume-agent/main.cjs"),
-        ),
-        (
-            cwd.join("../src-tauri/resources/sidecars/node/node"),
-            cwd.join("../src-tauri/resources/sidecars/resume-agent/main.cjs"),
-        ),
-    ];
-    for (node_executable, entry_script) in local_sidecar_candidates {
-        if node_executable.exists() && entry_script.exists() {
-            return Ok(make_node_runtime(node_executable, entry_script));
-        }
-        attempted.push(format!(
-            "本地: node={} | entry={}",
-            node_executable.display(),
-            entry_script.display()
-        ));
-    }
-
-    let dev_entry_candidates = [
-        cwd.join("src-node/resume-agent/dist/main.js"),
-        cwd.join("../src-node/resume-agent/dist/main.js"),
-    ];
-    for entry_script in dev_entry_candidates {
-        if entry_script.exists() {
-            return Ok(make_node_runtime(PathBuf::from("node"), entry_script));
-        }
-        attempted.push(format!("开发: entry={}", entry_script.display()));
-    }
-
-    // 装机后的资源目录：正常情况下 resource_dir() 就在 exe 旁边，拼 sidecars/… 即可。
-    // 但 Windows 自定义安装目录、或 NSIS 把资源套进 productName 子目录（观察到
-    // exe 在 c:/test/、资源却在 c:/test/CodeShelf/sidecars/…，两者不同层）时，单一路径
-    // 拼不出来。这里收集多个候选根 + productName 子目录，逐个 .exists() 命中即用；
-    // 对 macOS/Linux 无影响（第一个候选 resource_dir() 仍会正常命中）。
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(dir) = app.and_then(|handle| handle.path().resource_dir().ok()) {
         roots.push(dir);
@@ -707,34 +658,52 @@ fn node_agent_runtime(app: Option<&AppHandle>) -> AppResult<NodeAgentRuntime> {
             }
         }
     }
-    if roots.is_empty() {
-        return Err(AppError::from(format!(
-            "未找到内置 Node resume agent 资源目录；已尝试: {}",
-            attempted.join("; ")
-        )));
+    find_node_runtime(dev_cwd.as_deref(), &roots)
+}
+
+fn sidecar_at(base: &Path, attempted: &mut Vec<String>) -> Option<NodeAgentRuntime> {
+    let node = base
+        .join("sidecars/node/node")
+        .with_extension(std::env::consts::EXE_EXTENSION);
+    let entry = base.join("sidecars/resume-agent/main.cjs");
+    if node.is_file() && entry.is_file() {
+        return Some(make_node_runtime(node, entry));
+    }
+    attempted.push(format!(
+        "node={} | entry={}",
+        node.display(),
+        entry.display()
+    ));
+    None
+}
+
+fn find_node_runtime(dev_cwd: Option<&Path>, roots: &[PathBuf]) -> AppResult<NodeAgentRuntime> {
+    let mut attempted = Vec::new();
+    if let Some(cwd) = dev_cwd {
+        for dir in cwd.ancestors().take(2) {
+            if let Some(runtime) = sidecar_at(&dir.join("src-tauri/resources"), &mut attempted) {
+                return Ok(runtime);
+            }
+        }
+        for dir in cwd.ancestors().take(2) {
+            let entry = dir.join("src-node/resume-agent/dist/main.js");
+            if entry.is_file() {
+                return Ok(make_node_runtime(PathBuf::from("node"), entry));
+            }
+            attempted.push(format!("开发: entry={}", entry.display()));
+        }
     }
 
-    #[cfg(target_os = "windows")]
-    let node_rel = "sidecars/node/node.exe";
-    #[cfg(not(target_os = "windows"))]
-    let node_rel = "sidecars/node/node";
-    let entry_rel = "sidecars/resume-agent/main.cjs";
-
-    // productName 目录名：Windows NSIS 可能把资源多套进这一层
-    let product = crate::profile::APP_NAME;
-    for root in &roots {
-        for base in [root.clone(), root.join(product)] {
-            let node = base.join(node_rel);
-            let entry = base.join(entry_rel);
-            if node.exists() && entry.exists() {
-                return Ok(make_node_runtime(node, entry));
+    // Windows 便携版的 sidecars 紧邻 exe，旧 NSIS 安装可能多一层产品名。
+    for root in roots.iter().filter(|path| path.is_absolute()) {
+        for base in [root, &root.join(crate::profile::APP_NAME)] {
+            if let Some(runtime) = sidecar_at(base, &mut attempted) {
+                return Ok(runtime);
             }
-            attempted.push(format!(
-                "资源: node={} | entry={}",
-                node.display(),
-                entry.display()
-            ));
         }
+    }
+    if attempted.is_empty() {
+        return Err("未找到内置 Node resume agent 资源目录".into());
     }
 
     Err(AppError::from(format!(
@@ -751,10 +720,71 @@ async fn load_project(project_id: &str) -> AppResult<Project> {
         .ok_or_else(|| AppError::from(format!("项目不存在: {}", project_id)))
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
+    fn mock_sidecar(base: &Path) -> PathBuf {
+        let node = base.join(if cfg!(windows) {
+            "sidecars/node/node.exe"
+        } else {
+            "sidecars/node/node"
+        });
+        let entry = base.join("sidecars/resume-agent/main.cjs");
+        for path in [&node, &entry] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"stub").unwrap();
+        }
+        node
+    }
+
+    #[test]
+    fn release_ignores_development_files_even_if_packaged_runtime_is_missing() {
+        let dir = crate::storage::unique_test_dir("codeshelf-agent");
+        let cwd = dir.join("src-tauri");
+        let local_node = mock_sidecar(&cwd.join("resources"));
+        let script = dir.join("src-node/resume-agent/dist/main.js");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, b"stub").unwrap();
+
+        // 模拟安装目录与源码目录重合。正式版缺少资源时不能回退到开发脚本或系统 Node。
+        let roots = std::slice::from_ref(&dir);
+        assert!(find_node_runtime(None, roots).is_err());
+        let portable_node = mock_sidecar(&dir);
+        let release = find_node_runtime(None, roots).unwrap();
+        assert_eq!(release.node_executable, portable_node);
+        assert_eq!(
+            release.entry_script,
+            dir.join("sidecars/resume-agent/main.cjs")
+        );
+
+        let dev = find_node_runtime(Some(&cwd), roots).unwrap();
+        assert_eq!(dev.node_executable, local_node);
+        fs::remove_file(local_node).unwrap();
+        let dev = find_node_runtime(Some(&cwd), roots).unwrap();
+        assert_eq!(dev.node_executable, Path::new("node"));
+        assert_eq!(dev.entry_script, script);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn packaged_runtime_uses_a_complete_pair_in_the_same_directory() {
+        let dir = crate::storage::unique_test_dir("codeshelf-agent-nsis");
+        let missing_node = mock_sidecar(&dir);
+        fs::remove_file(missing_node).unwrap();
+        let nested = dir.join(crate::profile::APP_NAME);
+        let node = mock_sidecar(&nested);
+        let runtime = find_node_runtime(None, std::slice::from_ref(&dir)).unwrap();
+        assert_eq!(runtime.node_executable, node);
+        assert_eq!(
+            runtime.entry_script,
+            nested.join("sidecars/resume-agent/main.cjs")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
     #[test]
     fn simplify_verbatim_path_strips_prefix() {
         assert_eq!(
