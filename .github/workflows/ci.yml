@@ -69,7 +69,14 @@ jobs:
         run: cargo check --lib --bins --locked
       - name: cargo test
         working-directory: src-tauri
-        run: cargo test --lib --locked
+        # 先准备测试依赖。实际运行时只启用回环网络，让 SSH 等本机桩可用，
+        # 同时隔离网络诊断测试对公网 DNS、开发服务和出口查询的访问。
+        run: |
+          cargo test --lib --locked --no-run
+          unshare --user --map-root-user --net bash -ec '
+            ip link set lo up
+            cargo test --lib --locked --offline
+          '
 
       # cargo test 会重新生成 src/bindings.ts。生成结果与仓库里的不一致，
       # 说明改了 Tauri 命令签名却没提交新的 bindings —— 前端会与后端脱节
