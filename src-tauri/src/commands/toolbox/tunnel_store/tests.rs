@@ -10,7 +10,7 @@ use serde_json::{from_value, json};
 use std::{fs, sync::Arc, time::Duration};
 use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
 
-static COMMANDS: Mutex<()> = Mutex::const_new(());
+pub(in crate::commands::toolbox) static COMMANDS: Mutex<()> = Mutex::const_new(());
 const SECRET: &str = "isolated-test-secret";
 const CALLBACK: &str = "https://hook.test:8443/path/callback?a=b";
 const LIMIT: Duration = Duration::from_secs(4);
@@ -33,7 +33,7 @@ fn reverse_input(port: u16) -> ReverseTunnelInput {
     .unwrap()
 }
 
-async fn reset() {
+pub(in crate::commands::toolbox) async fn reset() {
     let dir = &config().unwrap().data_dir;
     if dir.exists() {
         fs::remove_dir_all(dir).unwrap();

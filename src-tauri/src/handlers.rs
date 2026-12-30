@@ -171,6 +171,16 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         toolbox::reverse_tunnel::get_reverse_tunnel_group_order,
         toolbox::reverse_tunnel::reorder_reverse_tunnel_groups,
         toolbox::reverse_tunnel::reorder_reverse_tunnels,
+        // Toolbox - 网络分流
+        toolbox::network_routing::routing_get_config,
+        toolbox::network_routing::routing_save_server,
+        toolbox::network_routing::routing_save_site,
+        toolbox::network_routing::routing_delete_site,
+        toolbox::network_routing::routing_preview,
+        toolbox::network_routing::routing_pac,
+        toolbox::network_routing::routing_start,
+        toolbox::network_routing::routing_stop,
+        toolbox::network_routing::routing_status,
         // Toolbox - Server
         toolbox::server::create_server,
         toolbox::server::start_server,

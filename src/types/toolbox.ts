@@ -467,7 +467,7 @@ export interface ConfigProfile {
 
 // ============== 工具箱页面状态 ==============
 
-export type ToolType = "monitor" | "downloader" | "server" | "docker" | "claude" | "netcat" | "shortcuts" | "clipboard" | "resume" | "sshTunnel" | "reverseTunnel" | "pairdrop" | "netdiag" | "vault";
+export type ToolType = "monitor" | "downloader" | "server" | "docker" | "claude" | "netcat" | "shortcuts" | "clipboard" | "resume" | "sshTunnel" | "reverseTunnel" | "networkRouting" | "pairdrop" | "netdiag" | "vault";
 
 export interface ToolInfo {
   id: ToolType;

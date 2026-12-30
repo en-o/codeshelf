@@ -1359,6 +1359,78 @@ async reorderReverseTunnels(group: string, orderedIds: string[]) : Promise<Resul
     else return { status: "error", error: e  as any };
 }
 },
+async routingGetConfig() : Promise<Result<RoutingConfig, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_get_config") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async routingSaveServer(server: RoutingServer) : Promise<Result<RoutingConfig, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_save_server", { server }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async routingSaveSite(site: RoutingSite) : Promise<Result<RoutingConfig, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_save_site", { site }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async routingDeleteSite(id: string) : Promise<Result<RoutingConfig, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_delete_site", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async routingPreview(input: string) : Promise<Result<RoutingPreview, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_preview", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async routingPac() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_pac") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async routingStart(secret: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_start", { secret }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async routingStop() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_stop") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async routingStatus() : Promise<Result<RoutingStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * 创建服务
  */
@@ -4062,6 +4134,13 @@ group?: string;
  * 组内排序序号（升序）
  */
 sortOrder?: number; createdAt: string }) & { hasSavedSecret: boolean; hasSavedKey: boolean }
+export type RoutingAuth = { type: "key"; keyPath: string } | { type: "password" } | { type: "sshConfig"; hostAlias: string }
+export type RoutingConfig = { server: RoutingServer | null; sites: RoutingSite[] }
+export type RoutingDomain = { host: string; includeSubdomains: boolean }
+export type RoutingPreview = { host: string; sites: string[] }
+export type RoutingServer = { sshHost: string; sshPort: number; sshUser: string; auth: RoutingAuth; localPort: number }
+export type RoutingSite = { id: string; name: string; enabled: boolean; domains: RoutingDomain[] }
+export type RoutingStatus = { status: string; connections: number; bytesIn: number; bytesOut: number; lastError: string | null }
 export type RunResumeDeepAgentRequest = { requestId: string; projectId: string; provider: AiProviderConfig; jobDirection: NodeJobDirection; jdKeywords: string[]; tone: NodeTone; promptConfig?: JsonValue | null; toolPermissionMode?: ToolPermissionMode | null }
 export type SaveCompactionInput = { sessionId: string; content: string; sourceMessageCount: number; tailKept: number; model: string | null }
 /**

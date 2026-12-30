@@ -18,7 +18,7 @@ import type { ToolType } from "@/types/toolbox";
 
 export { ToolPanelHeader };
 
-// 14 个工具箱子页面全部按需懒加载，避免冷启一次性打包/解析 530KB+ 代码（含 qrcode 等重依赖）
+// 工具箱子页面全部按需懒加载，避免冷启一次性打包/解析 530KB+ 代码（含 qrcode 等重依赖）
 const FileDownloader = lazy(() => import("./FileDownloader").then((m) => ({ default: m.FileDownloader })));
 const NetworkDiagnostics = lazy(() => import("./NetworkDiagnostics").then((m) => ({ default: m.NetworkDiagnostics })));
 const LocalService = lazy(() => import("./LocalService").then((m) => ({ default: m.LocalService })));
@@ -30,6 +30,7 @@ const ClipboardManager = lazy(() => import("./ClipboardManager").then((m) => ({ 
 const DockerImageTool = lazy(() => import("./DockerImageTool").then((m) => ({ default: m.DockerImageTool })));
 const SshTunnel = lazy(() => import("./SshTunnel").then((m) => ({ default: m.SshTunnel })));
 const ReverseTunnel = lazy(() => import("./ReverseTunnel").then((m) => ({ default: m.ReverseTunnel })));
+const NetworkRouting = lazy(() => import("./NetworkRouting").then((m) => ({ default: m.NetworkRouting })));
 const ResumeGenerator = lazy(() => import("./ResumeGenerator").then((m) => ({ default: m.ResumeGenerator })));
 const PairDrop = lazy(() => import("./PairDrop").then((m) => ({ default: m.PairDrop })));
 const VaultTool = lazy(() => import("./Vault").then((m) => ({ default: m.VaultTool })));
@@ -215,6 +216,8 @@ export function ToolboxPage() {
         return <SshTunnel onBack={() => setActiveTool(null)} />;
       case "reverseTunnel":
         return <ReverseTunnel onBack={() => setActiveTool(null)} />;
+      case "networkRouting":
+        return <NetworkRouting onBack={() => setActiveTool(null)} />;
       case "pairdrop":
         return <PairDrop onBack={() => setActiveTool(null)} />;
       case "netdiag":

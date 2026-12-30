@@ -175,4 +175,4 @@ impl SshAuthMethod {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

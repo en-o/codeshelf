@@ -101,6 +101,19 @@ impl ReverseClient {
                 return;
             }
         };
+        match local.peer_addr() {
+            Ok(peer) if super::super::network_routing::is_proxy_endpoint(peer) => {
+                self.report(Some("不能通过内网穿透共享网络分流的 SOCKS5 端口".into()))
+                    .await;
+                return;
+            }
+            Err(e) => {
+                self.report(Some(format!("无法确认本地服务地址：{e}")))
+                    .await;
+                return;
+            }
+            _ => {}
+        }
         self.report(None).await;
         let (cr, cw) = tokio::io::split(&mut stream);
         let (lr, lw) = local.split();

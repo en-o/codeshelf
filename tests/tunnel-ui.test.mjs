@@ -19,7 +19,16 @@ const stubs = {
       }];
     };
   `,
-  "@/bindings": 'import {mock} from "mock"; export const commands = {sshTrustHostKey: (...args) => mock.trust(...args)};',
+  "@/bindings": `
+    import {mock} from "mock";
+    export const commands = {
+      sshTrustHostKey: (...args) => mock.trust(...args),
+      routingStart: secret => mock.start(secret),
+      routingStop: () => mock.stop(),
+      routingStatus: () => mock.status(),
+    };
+  `,
+  "@/components/common/Dialog": 'export const Dialog = ({children}) => children;',
   "@/components/common/useConfirm": 'import {mock} from "mock"; export const confirmDialog = options => mock.confirm(options);',
   "@/components/common/MarkdownContent": "export const MarkdownContent = () => null;",
   "@/components/ui": `
@@ -28,8 +37,8 @@ const stubs = {
     export {Input} from "@/components/ui/Input";
     export const showToast = (...args) => mock.toast(...args);
   `,
-  "@tauri-apps/plugin-dialog": 'export const open = async () => "mock.json";',
-  "@tauri-apps/plugin-fs": 'import {mock} from "mock"; export const readTextFile = async () => mock.file;',
+  "@tauri-apps/plugin-dialog": 'export const open = async () => "mock.json"; export const save = async () => "mock.pac";',
+  "@tauri-apps/plugin-fs": 'import {mock} from "mock"; export const readTextFile = async () => mock.file; export const writeTextFile = (...args) => mock.write(...args);',
   "@tauri-apps/api/path": "export const homeDir = () => {}; export const join = () => {};",
   "@/services/toolbox": `
     import {mock} from "mock";
@@ -50,6 +59,10 @@ const built = await build({
       export * from "@/hooks/usePolling";
       export * from "@/pages/Toolbox/ReverseTunnel/ReverseTunnelDetails";
       export * from "@/pages/Toolbox/ReverseTunnel/TunnelFormDialog";
+      export * from "@/pages/Toolbox/NetworkRouting/useRouting";
+      export * from "@/pages/Toolbox/NetworkRouting/ServerDialog";
+      export * from "@/pages/Toolbox/NetworkRouting/SiteDialog";
+      export * from "@/pages/Toolbox/NetworkRouting/BrowserRules";
     `,
     resolveDir: process.cwd(),
   },
@@ -57,7 +70,7 @@ const built = await build({
     name: "offline",
     setup(builder) {
       builder.onResolve({filter: /.*/}, ({path, importer}) => {
-        if (path === "react" && /[\\/](useTunnelList|usePolling)\.ts$/.test(importer)) {
+        if (path === "react" && /[\\/]((useTunnelList|usePolling|useRouting)\.ts|SiteDialog\.tsx)$/.test(importer)) {
           return {namespace: "mock", path: "hooks"};
         }
         if (Object.hasOwn(stubs, path)) return {namespace: "mock", path};
@@ -313,4 +326,88 @@ test("窗口隐藏时暂停轮询，恢复显示后继续，卸载后停止", as
     delete globalThis.window;
     delete globalThis.document;
   }
+});
+
+test("分流网址只取域名，预览保留协议与端口，拒绝 IP 变体及通配符", () => {
+  assert.deepEqual(ui.parseTarget(" HTTPS://Shop.EXAMPLE.:443/login?token=fixture#secret "), {
+    host: "shop.example", origin: "https://shop.example.",
+  });
+  assert.equal(ui.parseTarget("shop.example:8443/audio?auth=x").origin, "https://shop.example:8443");
+  assert.equal(ui.parseTarget("http://shop.example").origin, "http://shop.example");
+  assert.equal(ui.parseTarget("测试.example").host, "xn--0zwm56d.example");
+  for (const input of ["127.0.0.1", "127.1", "0x7F000001", "[::1]", "*.site.test", "user:pwd@site.test", "ftp://site.test", "a..test"]) {
+    assert.throws(() => ui.parseTarget(input));
+  }
+});
+
+test("分流设置不收集密码，启动单独输入，网站默认精确匹配", () => {
+  mock.state = [];
+  const server = { sshHost: "server.test", sshUser: "user", sshPort: 22, localPort: 10808, auth: {type: "password"} };
+  assert.doesNotMatch(render(ui.ServerDialog, {server}), /type="password"/);
+  assert.match(render(ui.StartDialog, {server}), /type="password" required=""/);
+  assert.doesNotMatch(render(ui.StartDialog, {server: {...server, auth: {type: "key", keyPath: "mock"}}}), / required=""/);
+  assert.match(render(ui.SiteDialog, {site: null}), /type="checkbox"\/>包含子域名/);
+});
+
+test("编辑缺失域名的网站可补填，粘贴错误网址不会沿用旧值或保留令牌", () => {
+  const site = {id: "1", name: "demo", enabled: true, domains: []};
+  mock.state = [];
+  assert.match(render(ui.SiteDialog, {site}), /aria-label="域名 1"/);
+  const domain = {host: "old.example", includeSubdomains: true};
+  const draft = { ...site, domains: [domain] };
+  mock.state = [];
+  const dialog = ui.SiteDialog({site: draft});
+  const rows = dialog.props.children.props.children[1].props.children.find(Array.isArray);
+  const input = rows[0].props.children[0];
+  const paste = text => input.props.onPaste({preventDefault() {}, clipboardData: {getData: () => text}});
+  paste("https://new.example/video?token=private");
+  assert.deepEqual(mock.state[2], [{...domain, host: "new.example"}]);
+  paste("https://127.1/login?token=private");
+  assert.deepEqual(mock.state[2], [{...domain, host: ""}]);
+  assert.doesNotMatch(JSON.stringify(mock.state), /private/);
+  assert.equal(draft.domains[0].host, "old.example");
+});
+
+test("分流停止后已过期的启动响应不能触发信任或覆盖再次启动的状态", async () => {
+  mock.state = [];
+  mock.effects = [];
+  const ok = data => ({status: "ok", data});
+  let finish, status = "stopped";
+  mock.status = () => ok({status});
+  mock.stop = () => { status = "stopped"; return ok(null); };
+  mock.start = () => new Promise(resolve => { finish = resolve; });
+  mock.confirm = () => assert.fail("过期响应不能再次请求信任");
+  const notices = [];
+  mock.toast = (...args) => notices.push(args);
+  const control = ui.useRouting();
+  const cleanup = mock.effects[0]();
+  const oldStart = control.start(passwordMarker);
+  assert.equal(mock.state[0].status, "starting");
+  await control.stop();
+  assert.equal(mock.state[0].status, "stopped");
+  mock.start = () => { status = "running"; return ok(null); };
+  await control.start(null);
+  finish({status: "error", error: marker});
+  await oldStart;
+  assert.equal(mock.state[0].status, "running");
+  assert.ok(!JSON.stringify({state: mock.state, notices}).includes(passwordMarker));
+  mock.status = () => ({status: "error", error: "读取状态失败"});
+  await control.refresh();
+  assert.ok(mock.state.includes("读取状态失败"));
+  cleanup();
+});
+
+test("分流只导出后端生成的 PAC，写入失败保留错误原因", async () => {
+  const pac = 'function FindProxyForURL(url,host){return "DIRECT";}';
+  const notices = [];
+  mock.toast = (...args) => notices.push(args);
+  let written;
+  mock.write = (...args) => { written = args; };
+  const dialog = ui.PacDialog({pac});
+  const download = dialog.props.footer.props.children[0].props.onClick;
+  await download();
+  assert.deepEqual(written, ["mock.pac", pac]);
+  mock.write = () => { throw "磁盘空间不足"; };
+  await download();
+  assert.deepEqual(notices.at(-1), ["error", "导出失败", "磁盘空间不足"]);
 });

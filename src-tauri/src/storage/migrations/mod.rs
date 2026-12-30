@@ -73,7 +73,28 @@ async fn apply_post_v1_migrations(db: &sqlx::SqlitePool, current: u32) -> AppRes
         log::info!("v7 迁移完成，schema_version>=7");
     }
 
-    if !need_v6 && !need_v7 {
+    let need_v8 = current < 8
+        || !has_table(db, "routing_server").await?
+        || !has_table(db, "routing_sites").await?
+        || !has_table(db, "routing_domains").await?;
+    if need_v8 {
+        log::info!(
+            "数据库 schema_version={}，开始执行 v8 迁移（网络分流）",
+            current
+        );
+        sqlx::raw_sql(include_str!("v8_network_routing.sql"))
+            .execute(db)
+            .await
+            .map_err(|e| {
+                crate::error::AppError::other(format!("v8 迁移创建网络分流表失败: {e}"))
+            })?;
+        if current < 8 {
+            set_schema_version_on(db, 8).await?;
+        }
+        log::info!("v8 迁移完成，schema_version>=8");
+    }
+
+    if !need_v6 && !need_v7 && !need_v8 {
         log::debug!("数据库 schema_version={}，无迁移待执行", current);
     }
 
@@ -580,6 +601,9 @@ mod tests {
         let db = open_pool(&dev.db_file()).await.unwrap();
         sqlx::raw_sql(V1_INITIAL_SQL).execute(&db).await.unwrap();
         apply_post_v1_migrations(&db, 1).await.unwrap();
+        assert!(has_table(&db, "routing_server").await.unwrap());
+        assert!(has_table(&db, "routing_sites").await.unwrap());
+        assert!(has_table(&db, "routing_domains").await.unwrap());
         sqlx::query("INSERT INTO vault_meta VALUES ('name', 'dev')")
             .execute(&db)
             .await
@@ -741,6 +765,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn network_routing_upgrades_v7_and_repairs_missing_tables_after_restart() {
+        use crate::storage::db::open_pool;
+
+        let root = tmp("routing");
+        let path = root.join("codeshelf.db");
+        let db = open_pool(&path).await.unwrap();
+        sqlx::raw_sql(V1_INITIAL_SQL).execute(&db).await.unwrap();
+        ensure_clipboard_content_hash(&db).await.unwrap();
+        ensure_vault_tables(&db).await.unwrap();
+        set_schema_version_on(&db, 7).await.unwrap();
+        sqlx::query("INSERT INTO vault_meta VALUES ('existing', 'kept')")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        apply_post_v1_migrations(&db, 7).await.unwrap();
+        let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM schema_version")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(version, 8);
+        sqlx::raw_sql(
+            "INSERT INTO routing_sites VALUES ('s1', '网站', 1);
+             INSERT INTO routing_domains VALUES ('s1', 'shop.example', 0);
+             DROP TABLE routing_server;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        db.close().await;
+
+        let db = open_pool(&path).await.unwrap();
+        apply_post_v1_migrations(&db, 8).await.unwrap();
+        assert!(has_table(&db, "routing_server").await.unwrap());
+        apply_post_v1_migrations(&db, 8).await.unwrap();
+        let rows: (String, String) = sqlx::query_as(
+            "SELECT d.host, v.value FROM routing_domains d, vault_meta v
+             WHERE d.site_id = 's1' AND v.key = 'existing'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(rows, ("shop.example".into(), "kept".into()));
+        db.close().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn post_v1_migrations_heal_legacy_v5_database_and_are_idempotent() {
         let db = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -798,9 +870,9 @@ mod tests {
                 .fetch_one(&db)
                 .await
                 .unwrap();
-        assert_eq!(max_ver, 7);
+        assert_eq!(max_ver, 8);
 
         // 再次运行（幂等，不应报错）
-        apply_post_v1_migrations(&db, 7).await.unwrap();
+        apply_post_v1_migrations(&db, 8).await.unwrap();
     }
 }
