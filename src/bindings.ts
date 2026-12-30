@@ -1091,9 +1091,6 @@ async updateForwardRule(ruleId: string, input: ForwardRuleInput) : Promise<Resul
     else return { status: "error", error: e  as any };
 }
 },
-/**
- * 探测主机密钥并返回指纹与状态。不发送任何凭据。
- */
 async sshProbeHostKey(host: string, port: number) : Promise<Result<SshHostKeyInfo, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("ssh_probe_host_key", { host, port }) };
@@ -1102,13 +1099,6 @@ async sshProbeHostKey(host: string, port: number) : Promise<Result<SshHostKeyInf
     else return { status: "error", error: e  as any };
 }
 },
-/**
- * 把主机密钥写入 `~/.ssh/known_hosts`。
- * 
- * 必须带上用户在界面上看到的那个指纹：这里重新探测一次并比对，
- * 避免"展示 A 的指纹、信任了 B 的密钥"。
- * 已记录但发生变更的主机不走这里 —— 变更必须由用户在 known_hosts 里显式清除。
- */
 async sshTrustHostKey(host: string, port: number, expectedFingerprint: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("ssh_trust_host_key", { host, port, expectedFingerprint }) };
@@ -1117,7 +1107,7 @@ async sshTrustHostKey(host: string, port: number, expectedFingerprint: string) :
     else return { status: "error", error: e  as any };
 }
 },
-async addSshTunnel(input: SshTunnelInput) : Promise<Result<SshTunnel, string>> {
+async addSshTunnel(input: SshTunnelInput) : Promise<Result<SshTunnelView, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("add_ssh_tunnel", { input }) };
 } catch (e) {
@@ -1125,7 +1115,15 @@ async addSshTunnel(input: SshTunnelInput) : Promise<Result<SshTunnel, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async updateSshTunnel(tunnelId: string, input: SshTunnelInput) : Promise<Result<SshTunnel, string>> {
+async importSshTunnels(inputs: SshTunnelInput[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_ssh_tunnels", { inputs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateSshTunnel(tunnelId: string, input: SshTunnelInput) : Promise<Result<SshTunnelView, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("update_ssh_tunnel", { tunnelId, input }) };
 } catch (e) {
@@ -1157,7 +1155,7 @@ async stopSshTunnel(tunnelId: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async getSshTunnels() : Promise<Result<SshTunnel[], string>> {
+async getSshTunnels() : Promise<Result<SshTunnelView[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_ssh_tunnels") };
 } catch (e) {
@@ -1165,7 +1163,7 @@ async getSshTunnels() : Promise<Result<SshTunnel[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async getSshTunnel(tunnelId: string) : Promise<Result<SshTunnel | null, string>> {
+async getSshTunnel(tunnelId: string) : Promise<Result<SshTunnelView | null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_ssh_tunnel", { tunnelId }) };
 } catch (e) {
@@ -1201,11 +1199,7 @@ async listLocalIps() : Promise<Result<string[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
-/**
- * 仅迁移分组：只改 group 字段并持久化，不停止运行中的隧道
- * （与 update_ssh_tunnel 不同，后者会先 stop 运行中的隧道）。
- */
-async setSshTunnelGroup(tunnelId: string, group: string) : Promise<Result<SshTunnel, string>> {
+async setSshTunnelGroup(tunnelId: string, group: string) : Promise<Result<SshTunnelView, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_ssh_tunnel_group", { tunnelId, group }) };
 } catch (e) {
@@ -1253,7 +1247,7 @@ async testLocalPort(port: number) : Promise<Result<TestPortResult, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async addReverseTunnel(input: ReverseTunnelInput) : Promise<Result<ReverseTunnel, string>> {
+async addReverseTunnel(input: ReverseTunnelInput) : Promise<Result<ReverseTunnelView, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("add_reverse_tunnel", { input }) };
 } catch (e) {
@@ -1261,7 +1255,15 @@ async addReverseTunnel(input: ReverseTunnelInput) : Promise<Result<ReverseTunnel
     else return { status: "error", error: e  as any };
 }
 },
-async updateReverseTunnel(tunnelId: string, input: ReverseTunnelInput) : Promise<Result<ReverseTunnel, string>> {
+async importReverseTunnels(inputs: ReverseTunnelInput[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_reverse_tunnels", { inputs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateReverseTunnel(tunnelId: string, input: ReverseTunnelInput) : Promise<Result<ReverseTunnelView, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("update_reverse_tunnel", { tunnelId, input }) };
 } catch (e) {
@@ -1293,7 +1295,7 @@ async stopReverseTunnel(tunnelId: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async getReverseTunnels() : Promise<Result<ReverseTunnel[], string>> {
+async getReverseTunnels() : Promise<Result<ReverseTunnelView[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_reverse_tunnels") };
 } catch (e) {
@@ -1301,7 +1303,7 @@ async getReverseTunnels() : Promise<Result<ReverseTunnel[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async getReverseTunnel(tunnelId: string) : Promise<Result<ReverseTunnel | null, string>> {
+async getReverseTunnel(tunnelId: string) : Promise<Result<ReverseTunnelView | null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_reverse_tunnel", { tunnelId }) };
 } catch (e) {
@@ -1325,10 +1327,7 @@ async listReverseSshConfigHosts() : Promise<Result<string[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
-/**
- * 仅迁移分组：只改 group 字段并持久化，不停止运行中的隧道。
- */
-async setReverseTunnelGroup(tunnelId: string, group: string) : Promise<Result<ReverseTunnel, string>> {
+async setReverseTunnelGroup(tunnelId: string, group: string) : Promise<Result<ReverseTunnelView, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_reverse_tunnel_group", { tunnelId, group }) };
 } catch (e) {
@@ -4003,9 +4002,14 @@ export type QuickConfigOption = { id: string; name: string; description: string;
 export type RecentCommit = { hash: string; short_hash: string; message: string; author: string; email: string; date: string; project_name: string; project_path: string }
 export type RemoteInfo = { name: string; url: string; fetchUrl: string | null; pushUrl: string | null }
 /**
- * 内网穿透规则（反向 SSH 隧道）
+ * 创建/更新内网穿透的输入
  */
-export type ReverseTunnel = { id: string; name: string; 
+export type ReverseTunnelInput = { name: string; localHost?: string | null; localPort: number; sshHost: string; sshPort: number | null; sshUser: string | null; auth: SshAuthMethod; keepSecret?: boolean; keepKey?: boolean; remoteBindAddr?: string | null; remotePort: number; domain?: string | null; callbackUrl?: string | null; autoReconnect?: boolean | null; group?: string | null }
+/**
+ * 内网穿透统计
+ */
+export type ReverseTunnelStats = { tunnelId: string; connections: number; bytesIn: number; bytesOut: number }
+export type ReverseTunnelView = ({ id: string; name: string; 
 /**
  * 要暴露的本地服务主机，默认 127.0.0.1
  */
@@ -4031,18 +4035,17 @@ sshUser?: string;
  */
 auth: SshAuthMethod; 
 /**
- * VPS 上的监听地址：127.0.0.1=仅本机可达（安全，配 nginx 反代）；
- * 0.0.0.0=对公网开放（危险，需 VPS `GatewayPorts yes`）
+ * 请求 SSH 服务器绑定的地址（实际监听由服务端决定）
  */
 remoteBindAddr?: string; 
 /**
- * VPS 上对外暴露的端口
+ * 向 SSH 服务器申请的监听端口
  */
 remotePort: number; 
 /**
- * 可选域名，仅用于展示与拼接公网 URL（不参与转发逻辑）
+ * 保留旧版域名备注，不据此推断回调地址
  */
-domain?: string | null; status?: string; connections?: number; bytesIn?: number; bytesOut?: number; lastError?: string | null; 
+domain?: string | null; callbackUrl?: string | null; status?: string; connections?: number; bytesIn?: number; bytesOut?: number; lastError?: string | null; 
 /**
  * 断线后自动重连；缺省开启
  */
@@ -4058,15 +4061,7 @@ group?: string;
 /**
  * 组内排序序号（升序）
  */
-sortOrder?: number; createdAt: string }
-/**
- * 创建/更新内网穿透的输入
- */
-export type ReverseTunnelInput = { name: string; localHost?: string | null; localPort: number; sshHost: string; sshPort: number | null; sshUser: string | null; auth: SshAuthMethod; remoteBindAddr?: string | null; remotePort: number; domain?: string | null; autoReconnect?: boolean | null; group?: string | null }
-/**
- * 内网穿透统计
- */
-export type ReverseTunnelStats = { tunnelId: string; connections: number; bytesIn: number; bytesOut: number }
+sortOrder?: number; createdAt: string }) & { hasSavedSecret: boolean; hasSavedKey: boolean }
 export type RunResumeDeepAgentRequest = { requestId: string; projectId: string; provider: AiProviderConfig; jobDirection: NodeJobDirection; jdKeywords: string[]; tone: NodeTone; promptConfig?: JsonValue | null; toolPermissionMode?: ToolPermissionMode | null }
 export type SaveCompactionInput = { sessionId: string; content: string; sourceMessageCount: number; tailKept: number; model: string | null }
 /**
@@ -4250,9 +4245,26 @@ export type SshHostKeyInfo = {
  */
 status: string; fingerprint: string; algorithm: string; host: string; port: number }
 /**
- * SSH 隧道规则
+ * 创建/更新 SSH 隧道的输入
  */
-export type SshTunnel = { id: string; name: string; 
+export type SshTunnelInput = { name: string; localPort: number; remoteHost: string; remotePort: number; remoteTls?: boolean; remoteTlsSni?: string | null; sshHost: string; sshPort: number | null; sshUser: string | null; auth: SshAuthMethod; keepSecret?: boolean; keepKey?: boolean; 
+/**
+ * 本地监听口对局域网开放；缺省 false（只绑 loopback）
+ */
+exposeLan?: boolean | null; 
+/**
+ * 断线后自动重连；缺省开启
+ */
+autoReconnect?: boolean | null; 
+/**
+ * 所属分组；为空时落入「默认分组」
+ */
+group?: string | null }
+/**
+ * SSH 隧道统计
+ */
+export type SshTunnelStats = { tunnelId: string; connections: number; bytesIn: number; bytesOut: number }
+export type SshTunnelView = ({ id: string; name: string; 
 /**
  * 本地监听端口
  */
@@ -4308,27 +4320,7 @@ group?: string;
 /**
  * 组内排序序号（升序）
  */
-sortOrder?: number; createdAt: string }
-/**
- * 创建/更新 SSH 隧道的输入
- */
-export type SshTunnelInput = { name: string; localPort: number; remoteHost: string; remotePort: number; remoteTls?: boolean; remoteTlsSni?: string | null; sshHost: string; sshPort: number | null; sshUser: string | null; auth: SshAuthMethod; 
-/**
- * 本地监听口对局域网开放；缺省 false（只绑 loopback）
- */
-exposeLan?: boolean | null; 
-/**
- * 断线后自动重连；缺省开启
- */
-autoReconnect?: boolean | null; 
-/**
- * 所属分组；为空时落入「默认分组」
- */
-group?: string | null }
-/**
- * SSH 隧道统计
- */
-export type SshTunnelStats = { tunnelId: string; connections: number; bytesIn: number; bytesOut: number }
+sortOrder?: number; createdAt: string }) & { hasSavedSecret: boolean; hasSavedKey: boolean }
 export type StartupStatus = { 
 /**
  * 非空表示启动阶段有致命错误，前端不应加载任何数据

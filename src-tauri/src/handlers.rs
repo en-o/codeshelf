@@ -140,6 +140,7 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         toolbox::ssh_hostkey::ssh_probe_host_key,
         toolbox::ssh_hostkey::ssh_trust_host_key,
         toolbox::ssh_tunnel::add_ssh_tunnel,
+        toolbox::ssh_tunnel::import_ssh_tunnels,
         toolbox::ssh_tunnel::update_ssh_tunnel,
         toolbox::ssh_tunnel::remove_ssh_tunnel,
         toolbox::ssh_tunnel::start_ssh_tunnel,
@@ -157,6 +158,7 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         toolbox::ssh_tunnel::test_local_port,
         // Toolbox - Reverse Tunnel (内网穿透)
         toolbox::reverse_tunnel::add_reverse_tunnel,
+        toolbox::reverse_tunnel::import_reverse_tunnels,
         toolbox::reverse_tunnel::update_reverse_tunnel,
         toolbox::reverse_tunnel::remove_reverse_tunnel,
         toolbox::reverse_tunnel::start_reverse_tunnel,

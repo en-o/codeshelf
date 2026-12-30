@@ -12,9 +12,12 @@ pub mod process;
 pub mod reverse_tunnel;
 pub mod scanner;
 pub mod server;
-pub mod ssh_hostkey;
 pub mod shortcuts;
+mod ssh_auth;
+pub mod ssh_hostkey;
 pub mod ssh_tunnel;
+mod tunnel_io;
+mod tunnel_store;
 pub mod vault;
 
 use serde::{Deserialize, Serialize};
@@ -230,7 +233,10 @@ impl std::fmt::Debug for SshAuthMethod {
                 passphrase,
             } => f
                 .debug_struct("Key")
-                .field("key_path", key_path)
+                .field(
+                    "key_path",
+                    &if key_path.is_empty() { "<none>" } else { "<redacted>" },
+                )
                 .field(
                     "passphrase",
                     &if passphrase.as_deref().unwrap_or("").is_empty() {
@@ -324,6 +330,10 @@ pub struct SshTunnelInput {
     pub ssh_port: Option<u16>,
     pub ssh_user: Option<String>,
     pub auth: SshAuthMethod,
+    #[serde(default)]
+    pub keep_secret: bool,
+    #[serde(default)]
+    pub keep_key: bool,
     /// 本地监听口对局域网开放；缺省 false（只绑 loopback）
     #[serde(default)]
     pub expose_lan: Option<bool>,

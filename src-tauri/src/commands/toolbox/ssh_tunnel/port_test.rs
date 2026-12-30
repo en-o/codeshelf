@@ -74,10 +74,13 @@ impl SshTunnelController {
         }
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let start = std::time::Instant::now();
-        let _connection = timeout(Duration::from_secs(TEST_TIMEOUT_SECS), socket.connect(addr))
-            .await
-            .map_err(|_| format!("连接本地端口 {addr} 超时"))?
-            .map_err(|e| format!("连接本地端口 {addr} 失败：{e}"))?;
+        let _connection = tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => return Err("隧道已停止".into()),
+            result = timeout(Duration::from_secs(TEST_TIMEOUT_SECS), socket.connect(addr)) => result
+                .map_err(|_| format!("连接本地端口 {addr} 超时"))?
+                .map_err(|e| format!("连接本地端口 {addr} 失败：{e}"))?,
+        };
         output.push_str(&format!(
             "本地监听  {addr}  ·  {} ms\n",
             start.elapsed().as_millis()
@@ -98,17 +101,18 @@ impl SshTunnelController {
 #[tauri::command]
 #[specta::specta]
 pub async fn test_ssh_tunnel(tunnel_id: String) -> AppResult<TestPortResult> {
-    ensure_tunnels_loaded().await;
+    ensure_tunnels_loaded().await?;
+    let controller = SSH_CONTROLLERS.lock().await.get(&tunnel_id).cloned();
     let (port, tls, status) = {
         let tunnels = SSH_TUNNELS.lock().await;
         let t = tunnels.get(&tunnel_id).ok_or("隧道不存在")?;
         (t.local_port, t.remote_tls, t.status.clone())
     };
     let start = std::time::Instant::now();
-    let controller = SSH_CONTROLLERS.lock().await.get(&tunnel_id).cloned();
     let mut output = String::new();
     let result = match (status.as_str(), controller) {
         ("running", Some(ctrl)) => ctrl.probe(port, &mut output).await,
+        ("starting", _) => Err("SSH 隧道启动中，请稍后重试".into()),
         ("reconnecting", _) => Err("SSH 会话重连中，请稍后重试".into()),
         _ => Err("隧道未启动".into()),
     };

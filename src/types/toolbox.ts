@@ -138,9 +138,11 @@ export interface ForwardStats {
 export const DEFAULT_SSH_GROUP = "默认分组";
 
 export type SshAuthMethod =
-  | { type: "key"; keyPath: string; passphrase?: string }
+  | { type: "key"; keyPath: string; passphrase?: string | null }
   | { type: "password"; password: string }
   | { type: "sshConfig"; hostAlias: string };
+
+export type TunnelStatus = "starting" | "running" | "stopped" | "reconnecting";
 
 export interface SshTunnel {
   id: string;
@@ -154,9 +156,11 @@ export interface SshTunnel {
   sshPort: number;
   sshUser: string;
   auth: SshAuthMethod;
+  hasSavedKey: boolean;
+  hasSavedSecret: boolean;
   /** 对局域网开放（绑 0.0.0.0）。默认 false = 只绑 127.0.0.1 */
   exposeLan?: boolean;
-  status: "running" | "stopped" | "reconnecting";
+  status: TunnelStatus;
   connections: number;
   bytesIn: number;
   bytesOut: number;
@@ -183,6 +187,8 @@ export interface SshTunnelInput {
   sshPort?: number;
   sshUser?: string;
   auth: SshAuthMethod;
+  keepKey: boolean;
+  keepSecret: boolean;
   /** 对局域网开放（绑 0.0.0.0）。默认 false = 只绑 127.0.0.1 */
   exposeLan?: boolean;
   autoReconnect?: boolean;
@@ -210,13 +216,15 @@ export interface ReverseTunnel {
   sshPort: number;
   sshUser: string;
   auth: SshAuthMethod;
-  /** VPS 监听地址：127.0.0.1=仅本机(配 nginx 反代)；0.0.0.0=对公网开放(需 GatewayPorts yes) */
+  hasSavedKey: boolean;
+  hasSavedSecret: boolean;
+  /** 向 SSH 服务器申请的地址。实际监听范围取决于服务端策略。 */
   remoteBindAddr: string;
-  /** VPS 上对外暴露的端口 */
   remotePort: number;
-  /** 可选域名，仅用于展示与拼接公网 URL */
+  /** 旧配置的域名，仅展示，不能据此推导回调地址。 */
   domain?: string | null;
-  status: "running" | "stopped" | "reconnecting";
+  callbackUrl?: string | null;
+  status: TunnelStatus;
   connections: number;
   bytesIn: number;
   bytesOut: number;
@@ -230,15 +238,18 @@ export interface ReverseTunnel {
 
 export interface ReverseTunnelInput {
   name: string;
-  localHost?: string;
+  localHost: string;
   localPort: number;
   sshHost: string;
   sshPort?: number;
   sshUser?: string;
   auth: SshAuthMethod;
-  remoteBindAddr?: string;
+  keepKey: boolean;
+  keepSecret: boolean;
+  remoteBindAddr: string;
   remotePort: number;
   domain?: string;
+  callbackUrl?: string;
   autoReconnect?: boolean;
   group?: string;
 }

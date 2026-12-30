@@ -1,126 +1,85 @@
-// SSH 服务端身份验证 —— 正向隧道与反向隧道共用同一套策略。
-//
-// 之前两处 `check_server_key` 都直接 `Ok(true)`：任何中间人（恶意热点、DNS/ARP 劫持）
-// 都能冒充服务端，拿到密码认证时的明文口令，并解密/篡改隧道里的全部流量。
-//
-// 策略（与 OpenSSH 一致，落在同一个 `~/.ssh/known_hosts`，用户可以用 ssh-keygen -R 审计和撤销）：
-//   - 已记录且匹配        → 放行
-//   - 已记录但**变了**    → 一律拒绝，不提供"继续"选项
-//   - 没记录（首次连接）  → 拒绝，并让前端展示指纹由用户确认（TOFU），确认后写入 known_hosts
-//
-// 首次确认走两个命令：`ssh_probe_host_key` 只取指纹不认证，
-// `ssh_trust_host_key` 重新探测并核对用户看到的那个指纹后才写入。
+// 首次连接取本次握手的公钥并拒绝认证。用户核对并确认该指纹后才写入 known_hosts。
+// 新连接仍严格校验。已记录的主机密钥变化、文件无法读取均不提供“继续”选项。
+use super::ssh_auth;
+use crate::error::{AppError, AppResult};
+use russh::{
+    client,
+    keys::{known_hosts, ssh_key::PublicKey},
+};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::ErrorKind,
+    path::PathBuf,
+    sync::{Arc, LazyLock, Mutex, OnceLock},
+};
 
-use crate::error::AppResult;
-use russh::client;
-use russh::keys::ssh_key::PublicKey;
-use std::sync::{Arc, Mutex};
+const HOSTKEY_ERROR_MARKER: &str = "HOSTKEY_NOT_TRUSTED:";
 
-/// 校验结果。`Changed` 单列一档：它是主动攻击的信号，不能和"首次连接"混为一谈。
-pub enum HostKeyVerdict {
+// 只保留每个地址最近一次未确认的公钥，信任时不会另起一次不受启停控制的网络请求。
+// 同一把锁也串行化两个工具对 known_hosts 的“检查后写入”。
+static PENDING: LazyLock<Mutex<HashMap<(String, u16), PublicKey>>> =
+    LazyLock::new(Default::default);
+
+#[cfg(not(test))]
+fn known_hosts_path(_port: u16) -> AppResult<PathBuf> {
+    Ok(ssh_auth::home_dir()?.join(".ssh/known_hosts"))
+}
+
+#[cfg(test)]
+pub(super) fn known_hosts_path(port: u16) -> AppResult<PathBuf> {
+    Ok(ssh_auth::home_dir()?.with_extension(format!("hosts-{port}")))
+}
+
+#[derive(PartialEq, Eq)]
+enum HostKeyVerdict {
     Known,
     Unknown,
     Changed,
 }
 
-pub fn verdict(host: &str, port: u16, key: &PublicKey) -> HostKeyVerdict {
-    match russh::keys::check_known_hosts(host, port, key) {
-        Ok(true) => HostKeyVerdict::Known,
-        Ok(false) => HostKeyVerdict::Unknown,
-        Err(russh::keys::Error::KeyChanged { .. }) => HostKeyVerdict::Changed,
-        // known_hosts 读不出来（首次使用、无 HOME）时按"未记录"处理，
-        // 走 TOFU 确认流程，而不是静默放行。
-        Err(_) => HostKeyVerdict::Unknown,
-    }
-}
-
-/// 两个 handler 共用的判定：只有 `Known` 放行，其余一律拒绝并留下可诊断日志。
-pub fn accept_server_key(host: &str, port: u16, key: &PublicKey) -> bool {
-    match verdict(host, port, key) {
-        HostKeyVerdict::Known => true,
-        HostKeyVerdict::Unknown => {
-            log::warn!(
-                "拒绝连接 {}:{}：主机密钥未记录（指纹 {}）。请在界面确认指纹后再连接。",
-                host,
-                port,
-                fingerprint(key)
-            );
-            false
-        }
-        HostKeyVerdict::Changed => {
-            log::error!(
-                "拒绝连接 {}:{}：主机密钥已变更（当前指纹 {}）。可能是中间人攻击；\
-                 确认服务端确实换过密钥后，用 `ssh-keygen -R \"[{}]:{}\"` 清除旧记录。",
-                host,
-                port,
-                fingerprint(key),
-                host,
-                port
-            );
-            false
+fn verdict(host: &str, port: u16, key: &PublicKey) -> AppResult<HostKeyVerdict> {
+    let path = known_hosts_path(port)?;
+    // russh 的 known_host_keys_path 会把任意文件打开错误当作“无记录”。
+    match File::open(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(HostKeyVerdict::Unknown),
+        Err(e) => {
+            return Err(AppError::SshPermanent(format!(
+                "打开 known_hosts 失败：{e}"
+            )))
         }
     }
-}
-
-pub fn fingerprint(key: &PublicKey) -> String {
-    key.fingerprint(Default::default()).to_string()
-}
-
-/// 主机密钥被拒时，russh 只会抛一个泛化的握手错误。
-/// 这里补一句可执行的提示，并带上前端识别用的标记 —— 否则用户只看到"SSH 连接失败"。
-pub const HOSTKEY_ERROR_MARKER: &str = "HOSTKEY_NOT_TRUSTED";
-
-/// 这类错误需要用户先确认，自动重连无法自行恢复，调用方应立即返回给界面。
-pub fn needs_user_confirmation(error: &str) -> bool {
-    error.contains(HOSTKEY_ERROR_MARKER)
-}
-
-pub fn describe_connect_error(host: &str, port: u16, raw: &str) -> String {
-    // 握手在 check_server_key 返回 false 后失败；此时 known_hosts 里要么没有记录、要么记录不匹配
-    let unverified = match russh::keys::known_hosts::known_host_keys(host, port) {
-        Ok(keys) => keys.is_empty(),
-        Err(_) => true,
-    };
-    if unverified {
-        format!(
-            "SSH 连接失败: {}（若是首次连接 {}:{}，需要先确认主机密钥指纹）[{}]",
-            raw, host, port, HOSTKEY_ERROR_MARKER
-        )
+    let keys = known_hosts::known_host_keys_path(host, port, &path)
+        .map_err(|e| AppError::SshPermanent(format!("读取 known_hosts 失败：{e}")))?;
+    if keys.is_empty() {
+        return Ok(HostKeyVerdict::Unknown);
+    }
+    let mut matched = false;
+    for (_, saved) in keys {
+        if saved.algorithm() == key.algorithm() {
+            if saved != *key {
+                return Ok(HostKeyVerdict::Changed);
+            }
+            matched = true;
+        }
+    }
+    Ok(if matched {
+        HostKeyVerdict::Known
     } else {
-        format!("SSH 连接失败: {}", raw)
-    }
+        HostKeyVerdict::Changed
+    })
 }
 
-// ============== 首次确认（TOFU） ==============
-
-/// 只用来取服务端公钥的一次性 handler：拿到 key 后返回 false 中断握手，
-/// 全程不发送任何凭据。
-struct ProbeClient(Arc<Mutex<Option<PublicKey>>>);
-
-impl client::Handler for ProbeClient {
-    type Error = russh::Error;
-
-    async fn check_server_key(&mut self, key: &PublicKey) -> Result<bool, Self::Error> {
-        if let Ok(mut slot) = self.0.lock() {
-            *slot = Some(key.clone());
-        }
-        Ok(false)
-    }
+fn changed(host: &str, port: u16, key: &PublicKey) -> AppError {
+    AppError::SshPermanent(format!(
+        "{host}:{port} 主机密钥已变更，已拒绝连接。当前指纹为 {}，请先通过可信渠道核实服务器身份，再检查 known_hosts 中的旧记录",
+        fingerprint(key)
+    ))
 }
 
-async fn probe(host: &str, port: u16) -> AppResult<PublicKey> {
-    let slot = Arc::new(Mutex::new(None));
-    let config = Arc::new(client::Config::default());
-    // 握手会因为我们返回 false 而失败，这里只关心有没有拿到 key
-    let _ = client::connect(config, (host, port), ProbeClient(slot.clone())).await;
-    let key = slot
-        .lock()
-        .ok()
-        .and_then(|mut s| s.take())
-        .ok_or_else(|| {
-            crate::error::AppError::from(format!("无法连接 {}:{} 获取主机密钥", host, port))
-        })?;
-    Ok(key)
+fn fingerprint(key: &PublicKey) -> String {
+    key.fingerprint(Default::default()).to_string()
 }
 
 #[derive(serde::Serialize, specta::Type)]
@@ -134,30 +93,68 @@ pub struct SshHostKeyInfo {
     pub port: u16,
 }
 
-/// 探测主机密钥并返回指纹与状态。不发送任何凭据。
+fn inspect(host: &str, port: u16, key: &PublicKey) -> AppResult<HostKeyVerdict> {
+    let mut pending = PENDING.lock().unwrap();
+    let addr = (host.to_owned(), port);
+    let status = verdict(host, port, key)?;
+    if status == HostKeyVerdict::Unknown {
+        pending.insert(addr, key.clone());
+    } else {
+        pending.remove(&addr);
+    }
+    Ok(status)
+}
+
+fn host_info(host: &str, port: u16, key: &PublicKey, status: HostKeyVerdict) -> SshHostKeyInfo {
+    SshHostKeyInfo {
+        status: match status {
+            HostKeyVerdict::Unknown => "unknown",
+            HostKeyVerdict::Known => "known",
+            HostKeyVerdict::Changed => "changed",
+        }
+        .into(),
+        fingerprint: fingerprint(key),
+        algorithm: key.algorithm().to_string(),
+        host: host.to_owned(),
+        port,
+    }
+}
+
+pub(super) fn accept_server_key(host: &str, port: u16, key: &PublicKey) -> AppResult<bool> {
+    match inspect(host, port, key)? {
+        HostKeyVerdict::Known => Ok(true),
+        status @ HostKeyVerdict::Unknown => Err(AppError::SshPermanent(format!(
+            "{HOSTKEY_ERROR_MARKER}{}",
+            serde_json::to_string(&host_info(host, port, key, status))?
+        ))),
+        HostKeyVerdict::Changed => Err(changed(host, port, key)),
+    }
+}
+
+// 单独探测命令只取指纹，永不发送凭据。
+struct ProbeClient(Arc<OnceLock<PublicKey>>);
+
+impl client::Handler for ProbeClient {
+    type Error = AppError;
+
+    async fn check_server_key(&mut self, key: &PublicKey) -> Result<bool, Self::Error> {
+        let _ = self.0.set(key.clone());
+        Ok(false)
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn ssh_probe_host_key(host: String, port: u16) -> AppResult<SshHostKeyInfo> {
-    let key = probe(&host, port).await?;
-    let status = match verdict(&host, port, &key) {
-        HostKeyVerdict::Known => "known",
-        HostKeyVerdict::Unknown => "unknown",
-        HostKeyVerdict::Changed => "changed",
-    };
-    Ok(SshHostKeyInfo {
-        status: status.to_string(),
-        fingerprint: fingerprint(&key),
-        algorithm: key.algorithm().to_string(),
-        host,
-        port,
-    })
+    let slot = Arc::new(OnceLock::new());
+    let result = ssh_auth::probe(&host, port, ProbeClient(slot.clone())).await;
+    if let Some(key) = slot.get() {
+        return Ok(host_info(&host, port, key, inspect(&host, port, key)?));
+    }
+    result?;
+    Err(AppError::other(format!("未收到 {host}:{port} 主机密钥")))
 }
 
-/// 把主机密钥写入 `~/.ssh/known_hosts`。
-///
-/// 必须带上用户在界面上看到的那个指纹：这里重新探测一次并比对，
-/// 避免"展示 A 的指纹、信任了 B 的密钥"。
-/// 已记录但发生变更的主机不走这里 —— 变更必须由用户在 known_hosts 里显式清除。
 #[tauri::command]
 #[specta::specta]
 pub async fn ssh_trust_host_key(
@@ -165,21 +162,30 @@ pub async fn ssh_trust_host_key(
     port: u16,
     expected_fingerprint: String,
 ) -> AppResult<()> {
-    let key = probe(&host, port).await?;
-    let actual = fingerprint(&key);
-    if actual != expected_fingerprint {
-        return Err(crate::error::AppError::from(format!(
-            "指纹不一致，拒绝信任：界面显示 {}，实际 {}",
-            expected_fingerprint, actual
-        )));
+    let mut pending = PENDING.lock().unwrap();
+    let addr = (host, port);
+    let key = pending
+        .get(&addr)
+        .ok_or_else(|| AppError::SshPermanent("没有待确认的主机指纹，请重新连接".into()))?;
+    if fingerprint(key) != expected_fingerprint {
+        return Err(AppError::SshPermanent(
+            "指纹与最近一次握手不一致，拒绝信任，请重新连接".into(),
+        ));
     }
-    if matches!(verdict(&host, port, &key), HostKeyVerdict::Changed) {
-        return Err(crate::error::AppError::from(format!(
-            "{}:{} 的主机密钥已变更，拒绝自动信任。确认服务端确实换过密钥后，\
-             用 `ssh-keygen -R \"[{}]:{}\"` 清除旧记录再连接。",
-            host, port, host, port
-        )));
+    match verdict(&addr.0, port, key)? {
+        HostKeyVerdict::Changed => return Err(changed(&addr.0, port, key)),
+        HostKeyVerdict::Known => {}
+        HostKeyVerdict::Unknown => {
+            let path = known_hosts_path(port)?;
+            known_hosts::learn_known_hosts_path(&addr.0, port, key, path)
+                .map_err(|e| AppError::SshPermanent(format!("写入 known_hosts 失败：{e}")))?;
+            if verdict(&addr.0, port, key)? != HostKeyVerdict::Known {
+                return Err(AppError::SshPermanent(
+                    "无法确认 known_hosts 已保存该密钥".into(),
+                ));
+            }
+        }
     }
-    russh::keys::known_hosts::learn_known_hosts(&host, port, &key)
-        .map_err(|e| crate::error::AppError::from(format!("写入 known_hosts 失败: {}", e)))
+    pending.remove(&addr);
+    Ok(())
 }

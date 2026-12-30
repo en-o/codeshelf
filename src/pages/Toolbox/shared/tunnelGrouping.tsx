@@ -69,9 +69,7 @@ export function buildOrderedTunnelGroups<T extends GroupableTunnel>(
       if (a.createdAt !== b.createdAt) return a.createdAt.localeCompare(b.createdAt);
       return a.id.localeCompare(b.id);
     });
-    const activeCount = list.filter(
-      (x) => x.status === "running" || x.status === "reconnecting",
-    ).length;
+    const activeCount = list.filter((x) => x.status !== "stopped").length;
     return { name, items: list, activeCount };
   });
 }
@@ -210,7 +208,7 @@ export function TunnelGroupHeader({
         {activeCount > 0 && (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 flex-shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            {activeCount} 运行中
+            {activeCount} 活跃
           </span>
         )}
       </button>

@@ -6,10 +6,12 @@ import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, FolderOpen, KeyRound, Lock, Settings2 } from "lucide-react";
 import { Button, Input, showToast } from "@/components/ui";
 import { DEFAULT_SSH_GROUP } from "@/types/toolbox";
+import { canKeepPassword, credentials, supportedBind, validCallbackUrl, validPort } from "@/services/ssh/tunnelConfig";
+import { errMsg } from "@/utils/errMsg";
+import { GatewayPolicy, TunnelAuthNotice } from "../shared/TunnelMessages";
 import type {
   ReverseTunnel as ReverseTunnelModel,
   ReverseTunnelInput,
-  SshAuthMethod,
 } from "@/types/toolbox";
 
 type AuthType = "key" | "password" | "sshConfig";
@@ -33,8 +35,9 @@ interface FormFields {
   password: string;
   hostAlias: string;
   remotePort: string;
-  exposePublic: boolean;
-  domain: string;
+  remoteBindAddr: string;
+  callbackUrl: string;
+  clearPassphrase: boolean;
   autoReconnect: boolean;
   group: string;
 }
@@ -54,27 +57,30 @@ function fieldsFromTunnel(t: ReverseTunnelModel | null): FormFields {
       password: "",
       hostAlias: "",
       remotePort: "",
-      exposePublic: false,
-      domain: "",
+      remoteBindAddr: "127.0.0.1",
+      callbackUrl: "",
+      clearPassphrase: false,
       autoReconnect: true,
       group: DEFAULT_SSH_GROUP,
     };
   }
+  const alias = t.auth.type === "sshConfig";
   return {
     name: t.name,
     localHost: t.localHost,
     localPort: String(t.localPort),
-    sshHost: t.sshHost,
-    sshPort: String(t.sshPort),
-    sshUser: t.sshUser,
+    sshHost: alias ? "" : t.sshHost,
+    sshPort: alias ? "22" : String(t.sshPort),
+    sshUser: alias ? "" : t.sshUser,
     authType: t.auth.type,
-    keyPath: t.auth.type === "key" ? t.auth.keyPath : "",
-    passphrase: t.auth.type === "key" ? t.auth.passphrase || "" : "",
-    password: t.auth.type === "password" ? t.auth.password : "",
+    keyPath: "",
+    passphrase: "",
+    password: "",
+    clearPassphrase: false,
     hostAlias: t.auth.type === "sshConfig" ? t.auth.hostAlias : "",
     remotePort: String(t.remotePort),
-    exposePublic: t.remoteBindAddr === "0.0.0.0",
-    domain: t.domain || "",
+    remoteBindAddr: t.remoteBindAddr,
+    callbackUrl: t.callbackUrl ?? "",
     autoReconnect: t.autoReconnect ?? true,
     group: t.group || DEFAULT_SSH_GROUP,
   };
@@ -106,6 +112,9 @@ export function TunnelFormDialog({
 
   const update = (patch: Partial<FormFields>) => setF((prev) => ({ ...prev, ...patch }));
   const showSshTarget = f.authType !== "sshConfig";
+  const editing = mode === "edit" ? initial : null;
+  const saved = editing?.auth.type === f.authType ? editing : null;
+  const savedPassphrase = saved?.hasSavedSecret && !f.keyPath.trim();
 
   async function selectKey() {
     try {
@@ -123,54 +132,51 @@ export function TunnelFormDialog({
     }
   }
 
-  function buildAuth(): SshAuthMethod | null {
-    if (f.authType === "key") {
-      if (!f.keyPath.trim()) {
-        showToast("error", "请选择私钥文件");
-        return null;
-      }
-      return { type: "key", keyPath: f.keyPath.trim(), passphrase: f.passphrase || undefined };
-    }
-    if (f.authType === "password") {
-      if (!f.password) {
-        showToast("error", "请输入密码");
-        return null;
-      }
-      return { type: "password", password: f.password };
-    }
-    if (!f.hostAlias.trim()) {
-      showToast("error", "请选择或输入 SSH config Host 别名");
-      return null;
-    }
-    return { type: "sshConfig", hostAlias: f.hostAlias.trim() };
-  }
-
   async function handleSubmit() {
-    const lp = parseInt(f.localPort);
-    const rp = parseInt(f.remotePort);
-    const sp = parseInt(f.sshPort);
-    if (!f.name.trim() || Number.isNaN(lp) || Number.isNaN(rp)) {
-      showToast("error", "请填写完整：名称 / 本地端口 / 公网端口");
+    const lp = Number(f.localPort);
+    const rp = Number(f.remotePort);
+    const sp = showSshTarget ? Number(f.sshPort) : 22;
+    if (!f.name.trim() || !f.localHost.trim()) {
+      showToast("warning", "请填写名称和本地主机");
       return;
     }
-    if (f.authType !== "sshConfig" && (!f.sshHost.trim() || !f.sshUser.trim())) {
-      showToast("error", "请填写完整：SSH 主机 / 用户");
+    if (!validPort(lp) || !validPort(rp) || !validPort(sp)) {
+      showToast("warning", "端口必须为 1 到 65535 的整数");
       return;
     }
-    const auth = buildAuth();
-    if (!auth) return;
+    if (showSshTarget && (!f.sshHost.trim() || !f.sshUser.trim())) {
+      showToast("warning", "请填写 SSH 主机和用户");
+      return;
+    }
+    if (!supportedBind(f.remoteBindAddr)) {
+      showToast("warning", "请选择支持的远端监听地址");
+      return;
+    }
+    const callbackUrl = f.callbackUrl.trim();
+    if (callbackUrl && !validCallbackUrl(callbackUrl)) {
+      showToast("warning", "请填写完整的 HTTP 或 HTTPS 回调地址，不含登录凭据或片段");
+      return;
+    }
+    let credential;
+    try {
+      credential = credentials(editing, f);
+    } catch (err) {
+      showToast("warning", errMsg(err));
+      return;
+    }
 
     const input: ReverseTunnelInput = {
       name: f.name.trim(),
-      localHost: f.localHost.trim() || "127.0.0.1",
+      localHost: f.localHost.trim(),
       localPort: lp,
-      sshHost: f.sshHost.trim(),
-      sshPort: Number.isNaN(sp) ? 22 : sp,
-      sshUser: f.sshUser.trim() || undefined,
-      auth,
-      remoteBindAddr: f.exposePublic ? "0.0.0.0" : "127.0.0.1",
+      sshHost: showSshTarget ? f.sshHost.trim() : "",
+      sshPort: sp,
+      sshUser: showSshTarget ? f.sshUser.trim() : undefined,
+      ...credential,
+      remoteBindAddr: f.remoteBindAddr,
       remotePort: rp,
-      domain: f.domain.trim() || undefined,
+      domain: editing?.domain ?? undefined,
+      callbackUrl: callbackUrl || undefined,
       autoReconnect: f.autoReconnect,
       group: f.group.trim() || DEFAULT_SSH_GROUP,
     };
@@ -193,8 +199,11 @@ export function TunnelFormDialog({
               {mode === "edit" ? "编辑映射" : "新建映射"}
             </h3>
             <p className="mt-0.5 truncate text-xs text-gray-400">
-              相当于 <code className="font-mono">ssh -N -R 绑定:公网端口:本地主机:本地端口 用户@VPS</code>
+              相当于 <code className="font-mono">ssh -N -R 地址:远端端口:本地主机:本地端口 用户@VPS</code>
             </p>
+            {editing && editing.status !== "stopped" && (
+              <p className="mt-1 text-xs text-amber-600">保存会先停止当前映射，修改后需手动启动。</p>
+            )}
           </div>
           {mode === "create" && existingTunnels.length > 0 && (
             <select
@@ -204,7 +213,7 @@ export function TunnelFormDialog({
                 const t = existingTunnels.find((x) => x.id === e.target.value);
                 if (t) setF({ ...fieldsFromTunnel(t), name: `${t.name} 副本` });
               }}
-              title="从一条已有映射快速填充所有字段"
+              title="从已有映射填充，密码、私钥路径和口令除外"
             >
               <option value="">从已有填充…</option>
               {existingTunnels.map((t) => (
@@ -240,7 +249,7 @@ export function TunnelFormDialog({
           <div className="mt-4 grid gap-4 md:grid-cols-2">
             {/* 左列：本地服务 + 公网映射 */}
             <div className="space-y-4">
-              <Box title="本地服务" desc="要暴露到公网的本地服务">
+              <Box title="本地服务" desc="接收转发请求的服务">
                 <div className="grid grid-cols-[2fr_1fr] gap-3">
                   <Field label="本地主机">
                     <Input value={f.localHost} onChange={(e) => update({ localHost: e.target.value })} placeholder="127.0.0.1" />
@@ -251,37 +260,41 @@ export function TunnelFormDialog({
                 </div>
               </Box>
 
-              <Box title="公网映射" desc="VPS 上对外暴露">
-                <div className="grid grid-cols-2 gap-3">
-                  <Field label="公网端口">
+              <Box title="远端监听申请" desc="SSH 接受申请后仍需确认实际监听范围">
+                <div className="grid grid-cols-[2fr_1fr] gap-3">
+                  <Field label="申请地址">
+                    <select
+                      value={f.remoteBindAddr}
+                      onChange={(e) => update({ remoteBindAddr: e.target.value })}
+                      className="w-full rounded-lg border border-gray-200 bg-white p-2 text-sm dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
+                    >
+                      {!supportedBind(f.remoteBindAddr) && (
+                        <option value={f.remoteBindAddr} disabled>{f.remoteBindAddr}（不支持）</option>
+                      )}
+                      <option value="127.0.0.1">127.0.0.1（回环）</option>
+                      <option value="0.0.0.0">0.0.0.0（通配）</option>
+                    </select>
+                  </Field>
+                  <Field label="远端端口">
                     <Input type="number" value={f.remotePort} onChange={(e) => update({ remotePort: e.target.value })} placeholder="9000" />
                   </Field>
-                  <Field label="域名(可选)">
-                    <Input value={f.domain} onChange={(e) => update({ domain: e.target.value })} placeholder="dev.example.com" />
-                  </Field>
                 </div>
-                <label className="mt-3 flex cursor-pointer select-none items-start gap-2">
-                  <input
-                    type="checkbox"
-                    checked={f.exposePublic}
-                    onChange={(e) => update({ exposePublic: e.target.checked })}
-                    className="mt-0.5 h-4 w-4 accent-red-500"
-                  />
-                  <span className="text-xs">
-                    <span className="font-medium text-gray-700 dark:text-gray-300">对公网开放（绑定 0.0.0.0）</span>
-                    <span className="block text-gray-400">
-                      不勾则仅 VPS 本机可达（<code className="font-mono">127.0.0.1</code>，配 nginx 反代更安全）
-                    </span>
-                  </span>
-                </label>
-                {f.exposePublic && (
-                  <div className="mt-2 flex gap-2 rounded-md border border-red-300 bg-red-50 p-2 text-[11px] leading-4 text-red-600 dark:border-red-700/60 dark:bg-red-900/20 dark:text-red-300">
+                <p className="text-xs leading-5 text-amber-600 dark:text-amber-400"><GatewayPolicy /></p>
+                {f.remoteBindAddr !== "127.0.0.1" && (
+                  <div className="flex gap-2 rounded-md border border-red-300 bg-red-50 p-2 text-xs text-red-600 dark:border-red-700/60 dark:bg-red-900/20 dark:text-red-300">
                     <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-                    <span>
-                      将把本地服务暴露给整个互联网且服务自身无鉴权；VPS 需 <code className="font-mono">GatewayPorts yes</code>，仅限临时调试。
-                    </span>
+                    {supportedBind(f.remoteBindAddr)
+                      ? "通配监听可能使其他设备访问本地服务，请限制来源并校验请求。"
+                      : "旧配置的监听地址不受支持，请明确选择回环或通配地址。"}
                   </div>
                 )}
+                <Field label="外部回调 URL（可选）">
+                  <Input value={f.callbackUrl} onChange={(e) => update({ callbackUrl: e.target.value })} placeholder="https://dev.example.com/wechat/callback" />
+                </Field>
+                <p className="text-xs leading-5 text-gray-500">
+                  填写对外使用的完整地址，包含协议、外部端口和路径。此项用于展示、复制和导出，不会配置或检测公网入口。请勿填写密钥。
+                </p>
+                {editing?.domain && <p className="break-all text-xs text-gray-500">旧域名备注（仅供参考） {editing.domain}</p>}
               </Box>
             </div>
 
@@ -334,7 +347,7 @@ export function TunnelFormDialog({
                       <Input
                         value={f.keyPath}
                         onChange={(e) => update({ keyPath: e.target.value })}
-                        placeholder="~/.ssh/id_rsa"
+                        placeholder={saved?.hasSavedKey ? "已保存，留空沿用原私钥" : "~/.ssh/id_rsa"}
                         className="flex-1"
                       />
                       <Button onClick={selectKey} variant="secondary">
@@ -347,8 +360,15 @@ export function TunnelFormDialog({
                       type="password"
                       value={f.passphrase}
                       onChange={(e) => update({ passphrase: e.target.value })}
-                      placeholder="私钥已加密时填"
+                      disabled={!!savedPassphrase && f.clearPassphrase}
+                      placeholder={savedPassphrase ? "已保存，留空沿用原口令" : "私钥已加密时填写"}
                     />
+                    {savedPassphrase && !f.passphrase && (
+                      <label className="mt-2 flex items-center gap-2 text-xs text-gray-500">
+                        <input type="checkbox" checked={f.clearPassphrase} onChange={(e) => update({ clearPassphrase: e.target.checked })} />
+                        清除已保存的口令
+                      </label>
+                    )}
                   </Field>
                 </>
               )}
@@ -359,7 +379,8 @@ export function TunnelFormDialog({
                     type="password"
                     value={f.password}
                     onChange={(e) => update({ password: e.target.value })}
-                    placeholder="SSH 登录密码"
+                    placeholder={saved && canKeepPassword(saved, f.sshHost, f.sshPort, f.sshUser)
+                      ? "已保存，留空沿用原密码" : "SSH 登录密码"}
                   />
                 </Field>
               )}
@@ -379,6 +400,7 @@ export function TunnelFormDialog({
                   </datalist>
                 </Field>
               )}
+              <TunnelAuthNotice alias={!showSshTarget} />
             </Box>
           </div>
 
@@ -392,9 +414,6 @@ export function TunnelFormDialog({
               />
               <span className="text-sm font-medium text-gray-700 dark:text-gray-300">断线自动重连</span>
             </label>
-            <span className="text-[11px] text-amber-500 dark:text-amber-400">
-              ⚠ 密码 / passphrase 本地明文存储；首版未做 known_hosts 校验
-            </span>
           </div>
         </div>
 

@@ -1,96 +1,101 @@
-// SSH 隧道 Tauri 命令：CRUD + start/stop + get + stats + list_hosts
-
-use crate::error::AppResult;
-use std::sync::Arc;
-
-use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+// SSH 隧道（正向 -L）的配置和启停命令。
+use crate::error::{AppError, AppResult};
+use crate::storage::config::StorageConfig;
+use std::{collections::HashMap, sync::Arc};
+use tokio::sync::{oneshot, Mutex};
 
 use super::super::{
-    current_time, default_group, generate_id, SshAuthMethod, SshTunnel, SshTunnelInput,
-    SshTunnelStats,
+    current_time, generate_id, tunnel_store as store, SshTunnel, SshTunnelInput, SshTunnelStats,
 };
-use super::auth::{connect_and_authenticate, list_host_aliases_from_config};
-use super::runtime::{run_reconnect_supervisor, run_tunnel_server, update_tunnel_stats, Target};
-use super::{
-    ensure_tunnels_loaded, save_tunnels_to_file, SharedHandle, SshTunnelController,
-    SSH_CONTROLLERS, SSH_TUNNELS,
-};
+use super::auth::list_host_aliases_from_config;
+use super::{ensure_tunnels_loaded, runtime, SshTunnelController, SSH_CONTROLLERS, SSH_TUNNELS};
 
-fn validate_input(input: &SshTunnelInput) -> AppResult<()> {
-    if input.local_port == 0 {
-        return Err(crate::error::AppError::from("本地端口不能为 0".to_string()));
-    }
-    if input.remote_port == 0 {
-        return Err(crate::error::AppError::from("远程端口不能为 0".to_string()));
-    }
-    if input.remote_host.trim().is_empty() {
-        return Err(crate::error::AppError::from("远程主机不能为空".to_string()));
-    }
-    if matches!(&input.auth, SshAuthMethod::SshConfig { host_alias } if host_alias.is_empty()) {
-        return Err(crate::error::AppError::from(
-            "SSH config Host 别名不能为空".to_string(),
-        ));
-    }
+// 序列化配置变更与实例替换。启动只在登记任务期间持锁，等待握手时仍可停止、编辑、删除。
+static MUTATION: Mutex<()> = Mutex::const_new(());
+type Rows = HashMap<String, SshTunnel>;
 
-    if input.remote_tls {
-        super::tls::server_name(&input.remote_host, input.remote_tls_sni.as_deref())?;
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTunnelView {
+    #[serde(flatten)]
+    pub tunnel: SshTunnel,
+    pub has_saved_secret: bool,
+    pub has_saved_key: bool,
+}
+
+fn view(mut tunnel: SshTunnel, active: Option<&Arc<SshTunnelController>>) -> SshTunnelView {
+    let (has_saved_secret, has_saved_key) = tunnel.auth.redact();
+    if let Some(ctrl) = active {
+        (tunnel.connections, tunnel.bytes_in, tunnel.bytes_out) = ctrl.get_stats();
+        tunnel.reconnects = ctrl.get_reconnects();
+        if let Some(endpoint) = ctrl.endpoint.lock().unwrap().clone() {
+            (tunnel.ssh_host, tunnel.ssh_port, tunnel.ssh_user) = endpoint;
+        }
+    }
+    SshTunnelView {
+        tunnel,
+        has_saved_secret,
+        has_saved_key,
+    }
+}
+
+fn validate(t: &SshTunnel) -> AppResult<()> {
+    if t.name.trim().is_empty() || t.local_port == 0 || t.remote_port == 0 {
+        return Err(AppError::invalid("请填写名称和有效的本地、远端端口"));
+    }
+    t.auth
+        .validate_server(&t.ssh_host, t.ssh_port, &t.ssh_user)?;
+    if t.remote_host.trim().is_empty() {
+        return Err(AppError::invalid("远端目标主机不能为空"));
+    }
+    if t.remote_tls {
+        super::tls::server_name(&t.remote_host, t.remote_tls_sni.as_deref())?;
     }
     Ok(())
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn add_ssh_tunnel(input: SshTunnelInput) -> AppResult<SshTunnel> {
-    ensure_tunnels_loaded().await;
+fn next_order(rows: &Rows, group: &str, except: &str) -> i32 {
+    rows.values()
+        .filter(|t| t.group == group && t.id != except)
+        .map(|t| t.sort_order)
+        .max()
+        .map_or(0, |n| n.saturating_add(1))
+}
 
-    validate_input(&input)?;
-
-    {
-        let tunnels = SSH_TUNNELS.lock().await;
-        for t in tunnels.values() {
-            if t.local_port == input.local_port
-                && matches!(t.status.as_str(), "running" | "reconnecting")
-            {
-                return Err(crate::error::AppError::from(format!(
-                    "端口 {} 已被其他隧道使用",
-                    input.local_port
-                )));
-            }
+fn build(rows: &Rows, mut input: SshTunnelInput, old: Option<&SshTunnel>) -> AppResult<SshTunnel> {
+    if let Some(old) = old {
+        if input.keep_secret
+            && matches!(input.auth, super::super::SshAuthMethod::Password { .. })
+            && (old.ssh_host != input.ssh_host.trim()
+                || old.ssh_port != input.ssh_port.unwrap_or(22)
+                || old.ssh_user != input.ssh_user.as_deref().unwrap_or_default().trim())
+        {
+            return Err(AppError::invalid(
+                "SSH 登录地址或用户已变更，请重新输入密码",
+            ));
         }
     }
-
-    let group = input
-        .group
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(default_group);
-
-    let next_order = {
-        let tunnels = SSH_TUNNELS.lock().await;
-        tunnels
-            .values()
-            .filter(|t| t.group == group)
-            .map(|t| t.sort_order)
-            .max()
-            .map(|m| m + 1)
-            .unwrap_or(0)
-    };
-
-    let id = generate_id();
+    input
+        .auth
+        .retain_saved(old.map(|t| &t.auth), input.keep_secret, input.keep_key)?;
+    let group = store::group_name(input.group);
+    let sort_order = old
+        .filter(|t| t.group == group)
+        .map_or_else(|| next_order(rows, &group, ""), |t| t.sort_order);
     let tunnel = SshTunnel {
-        id: id.clone(),
-        name: input.name,
+        id: old.map_or_else(generate_id, |t| t.id.clone()),
+        name: input.name.trim().into(),
         local_port: input.local_port,
-        remote_host: input.remote_host,
         remote_port: input.remote_port,
+        remote_host: input.remote_host.trim().into(),
         remote_tls: input.remote_tls,
         remote_tls_sni: input.remote_tls_sni,
-        ssh_host: input.ssh_host,
-        ssh_port: input.ssh_port.unwrap_or(22),
-        ssh_user: input.ssh_user.unwrap_or_default(),
-        auth: input.auth,
         expose_lan: input.expose_lan.unwrap_or(false),
-        status: "stopped".to_string(),
+        ssh_host: input.ssh_host.trim().into(),
+        ssh_port: input.ssh_port.unwrap_or(22),
+        ssh_user: input.ssh_user.unwrap_or_default().trim().into(),
+        auth: input.auth,
+        status: "stopped".into(),
         connections: 0,
         bytes_in: 0,
         bytes_out: 0,
@@ -98,281 +103,185 @@ pub async fn add_ssh_tunnel(input: SshTunnelInput) -> AppResult<SshTunnel> {
         auto_reconnect: input.auto_reconnect.unwrap_or(true),
         reconnects: 0,
         group,
-        sort_order: next_order,
-        created_at: current_time(),
+        sort_order,
+        created_at: old.map_or_else(current_time, |t| t.created_at.clone()),
     };
-
-    {
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        tunnels.insert(id.clone(), tunnel.clone());
-    }
-
-    if let Err(e) = save_tunnels_to_file().await {
-        log::error!("保存 SSH 隧道失败: {}", e);
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        tunnels.remove(&id);
-        return Err(crate::error::AppError::from(format!(
-            "保存 SSH 隧道失败: {}",
-            e
-        )));
-    }
-
+    validate(&tunnel)?;
     Ok(tunnel)
+}
+
+async fn commit<R>(edit: impl FnOnce(&mut Rows) -> AppResult<R>) -> AppResult<R> {
+    store::commit(
+        &SSH_TUNNELS,
+        StorageConfig::ssh_tunnels_file,
+        "SSH 隧道",
+        edit,
+    )
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn update_ssh_tunnel(tunnel_id: String, input: SshTunnelInput) -> AppResult<SshTunnel> {
-    ensure_tunnels_loaded().await;
+pub async fn add_ssh_tunnel(input: SshTunnelInput) -> AppResult<SshTunnelView> {
+    let _guard = MUTATION.lock().await;
+    ensure_tunnels_loaded().await?;
+    commit(|rows| {
+        let t = build(rows, input, None)?;
+        t.auth.require_credentials()?;
+        rows.insert(t.id.clone(), t.clone());
+        Ok(view(t, None))
+    })
+    .await
+}
 
-    validate_input(&input)?;
-    let old = {
-        let tunnels = SSH_TUNNELS.lock().await;
-        tunnels.get(&tunnel_id).cloned()
-    };
-    let old =
-        old.ok_or_else(|| crate::error::AppError::from(format!("隧道不存在: {}", tunnel_id)))?;
-
-    if old.status == "running" || old.status == "reconnecting" {
-        stop_ssh_tunnel(tunnel_id.clone()).await?;
-    }
-
-    {
-        let new_group = input
-            .group
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(default_group);
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        let next_order_if_moved = if old.group != new_group {
-            Some(
-                tunnels
-                    .values()
-                    .filter(|t| t.group == new_group)
-                    .map(|t| t.sort_order)
-                    .max()
-                    .map(|m| m + 1)
-                    .unwrap_or(0),
-            )
-        } else {
-            None
-        };
-        if let Some(t) = tunnels.get_mut(&tunnel_id) {
-            t.name = input.name;
-            t.local_port = input.local_port;
-            t.remote_host = input.remote_host;
-            t.remote_port = input.remote_port;
-            t.remote_tls = input.remote_tls;
-            t.remote_tls_sni = input.remote_tls_sni;
-            t.ssh_host = input.ssh_host;
-            t.ssh_port = input.ssh_port.unwrap_or(22);
-            t.ssh_user = input.ssh_user.unwrap_or_default();
-            t.auth = input.auth;
-            t.expose_lan = input.expose_lan.unwrap_or(false);
-            t.auto_reconnect = input.auto_reconnect.unwrap_or(true);
-            t.group = new_group;
-            if let Some(order) = next_order_if_moved {
-                t.sort_order = order;
-            }
-            t.last_error = None;
+#[tauri::command]
+#[specta::specta]
+pub async fn import_ssh_tunnels(inputs: Vec<SshTunnelInput>) -> AppResult<()> {
+    let _guard = MUTATION.lock().await;
+    ensure_tunnels_loaded().await?;
+    commit(|rows| {
+        for (index, mut input) in inputs.into_iter().enumerate() {
+            input.auth.redact();
+            let t = build(rows, input, None)
+                .map_err(|e| AppError::invalid(format!("第 {} 条配置无效：{e}", index + 1)))?;
+            rows.insert(t.id.clone(), t);
         }
-    }
+        Ok(())
+    })
+    .await
+}
 
-    if let Err(e) = save_tunnels_to_file().await {
-        log::error!("保存 SSH 隧道失败: {}", e);
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        tunnels.insert(tunnel_id.clone(), old);
-        return Err(crate::error::AppError::from(format!(
-            "保存 SSH 隧道失败: {}",
-            e
-        )));
-    }
-
-    let tunnels = SSH_TUNNELS.lock().await;
-    tunnels
-        .get(&tunnel_id)
-        .cloned()
-        .ok_or_else(|| crate::error::AppError::from("隧道不存在".to_string()))
+#[tauri::command]
+#[specta::specta]
+pub async fn update_ssh_tunnel(
+    tunnel_id: String,
+    input: SshTunnelInput,
+) -> AppResult<SshTunnelView> {
+    let _guard = MUTATION.lock().await;
+    ensure_tunnels_loaded().await?;
+    let updated = {
+        let rows = SSH_TUNNELS.lock().await;
+        let old = rows.get(&tunnel_id).ok_or("隧道不存在")?;
+        build(&rows, input, Some(old))?
+    };
+    updated.auth.require_credentials()?;
+    stop(&tunnel_id).await?;
+    commit(|rows| {
+        rows.insert(tunnel_id, updated.clone());
+        Ok(view(updated, None))
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn remove_ssh_tunnel(tunnel_id: String) -> AppResult<()> {
-    ensure_tunnels_loaded().await;
-
-    let _ = stop_ssh_tunnel(tunnel_id.clone()).await;
-
-    let old = {
-        let tunnels = SSH_TUNNELS.lock().await;
-        tunnels.get(&tunnel_id).cloned()
-    };
-
-    {
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        tunnels.remove(&tunnel_id);
-    }
-
-    if let Err(e) = save_tunnels_to_file().await {
-        if let Some(t) = old {
-            let mut tunnels = SSH_TUNNELS.lock().await;
-            tunnels.insert(tunnel_id, t);
-        }
-        return Err(crate::error::AppError::from(format!(
-            "保存 SSH 隧道失败: {}",
-            e
-        )));
-    }
-
-    Ok(())
+    let _guard = MUTATION.lock().await;
+    ensure_tunnels_loaded().await?;
+    stop(&tunnel_id).await?;
+    commit(|rows| {
+        rows.remove(&tunnel_id).ok_or("隧道不存在")?;
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn start_ssh_tunnel(tunnel_id: String) -> AppResult<()> {
-    ensure_tunnels_loaded().await;
-
-    let tunnel = {
-        let tunnels = SSH_TUNNELS.lock().await;
-        tunnels.get(&tunnel_id).cloned()
-    };
-    let tunnel =
-        tunnel.ok_or_else(|| crate::error::AppError::from(format!("隧道不存在: {}", tunnel_id)))?;
-
-    if tunnel.status == "running" || tunnel.status == "reconnecting" {
-        return Err(crate::error::AppError::from("隧道已在运行中".to_string()));
-    }
-
-    // 先确认本地监听权，避免同端口的其他隧道让本条配置看起来已启动。
-    let target = Target::new(&tunnel)?;
-    let addr = std::net::SocketAddr::from((
-        super::super::listen_ip(tunnel.expose_lan),
-        tunnel.local_port,
-    ));
-    let listener = TcpListener::bind(addr).await.map_err(|e| {
-        crate::error::AppError::other(format!("无法监听 {addr}，请检查端口是否被占用：{e}"))
-    })?;
-
-    // 先清除 last_error
-    {
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        if let Some(t) = tunnels.get_mut(&tunnel_id) {
-            t.last_error = None;
-        }
-    }
-
+    let guard = MUTATION.lock().await;
+    ensure_tunnels_loaded().await?;
     let controller = Arc::new(SshTunnelController::new());
-    {
+    let tunnel = {
         let mut controllers = SSH_CONTROLLERS.lock().await;
         if controllers.contains_key(&tunnel_id) {
-            return Err(crate::error::AppError::from("隧道已在运行中".to_string()));
+            return Err("隧道已在启动或运行中".into());
         }
+        let mut rows = SSH_TUNNELS.lock().await;
+        let t = rows.get_mut(&tunnel_id).ok_or("隧道不存在")?;
+        validate(t)?;
+        t.auth.require_credentials()?;
         controllers.insert(tunnel_id.clone(), controller.clone());
-    }
-
-    // 监听器与监督器共享的"当前句柄"槽；重连时整体替换，监听器/本地端口不受影响
-    let shared: SharedHandle = Arc::new(Mutex::new(None));
-
-    // 首次连接：成功立即可用；失败时——开启自动重连则交后台重试(返回 Ok)，
-    // 否则保持旧行为(返回 Err 并清理控制器)
-    let connection = tokio::select! {
-        _ = controller.stop.cancelled() => return Err("隧道已停止".into()),
-        connection = connect_and_authenticate(&tunnel) => connection,
+        t.status = "starting".into();
+        t.last_error = None;
+        t.clone()
     };
-    match connection {
-        Ok(handle) => {
-            *shared.lock().await = Some(Arc::new(handle));
-            let mut tunnels = SSH_TUNNELS.lock().await;
-            if let Some(t) = tunnels.get_mut(&tunnel_id) {
-                t.status = "running".to_string();
+    let (ready, result) = oneshot::channel();
+    let ctrl = controller.clone();
+    *controller.task.lock().await = Some(tokio::spawn(async move {
+        let mut started = Some(ready);
+        let result = runtime::run_tunnel(tunnel, ctrl.clone(), &mut started).await;
+        // 运行时已释放监听和所有转发。注销与状态变更在同一临界区完成。
+        let mut controllers = SSH_CONTROLLERS.lock().await;
+        if controllers
+            .get(&tunnel_id)
+            .is_some_and(|c| Arc::ptr_eq(c, &ctrl))
+        {
+            controllers.remove(&tunnel_id);
+            if let Some(t) = SSH_TUNNELS.lock().await.get_mut(&tunnel_id) {
+                t.status = "stopped".into();
+                t.connections = 0;
+                t.last_error = result.as_ref().err().map(ToString::to_string);
             }
         }
-        Err(e) => {
-            // 未知主机密钥需要回到前端让用户选择是否信任；不能吞进自动重连，
-            // 否则界面只会显示 HOSTKEY_NOT_TRUSTED，却没有继续连接的入口。
-            if tunnel.auto_reconnect
-                && !crate::commands::toolbox::ssh_hostkey::needs_user_confirmation(&e.to_string())
-            {
-                let mut tunnels = SSH_TUNNELS.lock().await;
-                if let Some(t) = tunnels.get_mut(&tunnel_id) {
-                    t.status = "reconnecting".to_string();
-                    t.last_error = Some(e.to_string());
-                }
-            } else {
-                {
-                    let mut controllers = SSH_CONTROLLERS.lock().await;
-                    controllers.remove(&tunnel_id);
-                }
-                let mut tunnels = SSH_TUNNELS.lock().await;
-                if let Some(t) = tunnels.get_mut(&tunnel_id) {
-                    t.last_error = Some(e.to_string());
-                }
-                return Err(e);
-            }
+        if let Some(ready) = started {
+            let message = result
+                .as_ref()
+                .err()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "隧道已停止".into());
+            let _ = ready.send(Err(message.into()));
+        }
+        result
+    }));
+    drop(guard);
+    result
+        .await
+        .map_err(|_| AppError::internal("隧道启动任务异常退出"))?
+}
+
+async fn stop(id: &str) -> AppResult<()> {
+    let ctrl = SSH_CONTROLLERS.lock().await.get(id).cloned();
+    if let Some(ctrl) = ctrl {
+        ctrl.stop();
+        if let Some(task) = ctrl.task.lock().await.take() {
+            task.await
+                .map_err(|e| AppError::internal(format!("停止 SSH 隧道失败：{e}")))??;
         }
     }
-
-    *controller.listener_task.lock().await = Some(tokio::spawn(run_tunnel_server(
-        tunnel_id,
-        listener,
-        Arc::new(target),
-        shared.clone(),
-        controller.clone(),
-    )));
-
-    // 监督任务（健康探测 + 指数退避自动重连；auto_reconnect=false 时检测到断线即停止）
-    tokio::spawn(run_reconnect_supervisor(tunnel, shared, controller));
-
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn stop_ssh_tunnel(tunnel_id: String) -> AppResult<()> {
-    log::info!("停止 SSH 隧道: {}", tunnel_id);
-
-    let controller = SSH_CONTROLLERS.lock().await.get(&tunnel_id).cloned();
-    if let Some(ctrl) = controller {
-        ctrl.stop();
-        ctrl.request_reconnect();
-        super::runtime::unregister(&tunnel_id, &ctrl).await;
-    }
-    Ok(())
+    let _guard = MUTATION.lock().await;
+    stop(&tunnel_id).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_ssh_tunnels() -> AppResult<Vec<SshTunnel>> {
-    ensure_tunnels_loaded().await;
-
-    let ids: Vec<String> = {
-        let tunnels = SSH_TUNNELS.lock().await;
-        tunnels
-            .values()
-            .filter(|t| matches!(t.status.as_str(), "running" | "reconnecting"))
-            .map(|t| t.id.clone())
-            .collect()
-    };
-    for id in ids {
-        update_tunnel_stats(&id).await;
-    }
-
-    let tunnels = SSH_TUNNELS.lock().await;
-    let mut list: Vec<SshTunnel> = tunnels.values().cloned().collect();
-    list.sort_by(|a, b| {
-        a.sort_order
-            .cmp(&b.sort_order)
-            .then_with(|| a.created_at.cmp(&b.created_at))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    Ok(list)
+pub async fn get_ssh_tunnels() -> AppResult<Vec<SshTunnelView>> {
+    ensure_tunnels_loaded().await?;
+    let controllers = SSH_CONTROLLERS.lock().await;
+    let rows = SSH_TUNNELS.lock().await;
+    let mut items: Vec<_> = rows.values().collect();
+    items.sort_by_key(|t| (t.sort_order, &t.created_at, &t.id));
+    Ok(items
+        .into_iter()
+        .map(|t| view(t.clone(), controllers.get(&t.id)))
+        .collect())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_ssh_tunnel(tunnel_id: String) -> AppResult<Option<SshTunnel>> {
-    ensure_tunnels_loaded().await;
-    update_tunnel_stats(&tunnel_id).await;
-    let tunnels = SSH_TUNNELS.lock().await;
-    Ok(tunnels.get(&tunnel_id).cloned())
+pub async fn get_ssh_tunnel(tunnel_id: String) -> AppResult<Option<SshTunnelView>> {
+    ensure_tunnels_loaded().await?;
+    let controllers = SSH_CONTROLLERS.lock().await;
+    let rows = SSH_TUNNELS.lock().await;
+    Ok(rows
+        .get(&tunnel_id)
+        .map(|t| view(t.clone(), controllers.get(&tunnel_id))))
 }
 
 #[tauri::command]
@@ -394,7 +303,7 @@ pub async fn get_ssh_tunnel_stats(tunnel_id: String) -> AppResult<SshTunnelStats
 #[tauri::command]
 #[specta::specta]
 pub async fn list_ssh_config_hosts() -> AppResult<Vec<String>> {
-    Ok(list_host_aliases_from_config())
+    list_host_aliases_from_config()
 }
 
 /// 列出本机所有有效 IP（去重保序），供「远程主机」下拉选择。
@@ -412,143 +321,53 @@ pub async fn list_local_ips() -> AppResult<Vec<String>> {
     Ok(ips)
 }
 
-/// 仅迁移分组：只改 group 字段并持久化，不停止运行中的隧道
-/// （与 update_ssh_tunnel 不同，后者会先 stop 运行中的隧道）。
 #[tauri::command]
 #[specta::specta]
-pub async fn set_ssh_tunnel_group(tunnel_id: String, group: String) -> AppResult<SshTunnel> {
-    ensure_tunnels_loaded().await;
-
-    let old = {
-        let tunnels = SSH_TUNNELS.lock().await;
-        tunnels.get(&tunnel_id).cloned()
-    };
-    let old =
-        old.ok_or_else(|| crate::error::AppError::from(format!("隧道不存在: {}", tunnel_id)))?;
-
-    let group = if group.trim().is_empty() {
-        default_group()
-    } else {
-        group.trim().to_string()
-    };
-
-    {
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        let next_order = tunnels
-            .values()
-            .filter(|t| t.group == group && t.id != tunnel_id)
-            .map(|t| t.sort_order)
-            .max()
-            .map(|m| m + 1)
-            .unwrap_or(0);
-        if let Some(t) = tunnels.get_mut(&tunnel_id) {
-            t.group = group;
-            t.sort_order = next_order;
-        }
-    }
-
-    if let Err(e) = save_tunnels_to_file().await {
-        log::error!("保存 SSH 隧道失败: {}", e);
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        tunnels.insert(tunnel_id.clone(), old);
-        return Err(crate::error::AppError::from(format!(
-            "保存 SSH 隧道失败: {}",
-            e
-        )));
-    }
-
-    let tunnels = SSH_TUNNELS.lock().await;
-    tunnels
-        .get(&tunnel_id)
-        .cloned()
-        .ok_or_else(|| crate::error::AppError::from("隧道不存在".to_string()))
+pub async fn set_ssh_tunnel_group(tunnel_id: String, group: String) -> AppResult<SshTunnelView> {
+    let _guard = MUTATION.lock().await;
+    ensure_tunnels_loaded().await?;
+    let group = store::group_name(Some(group));
+    commit(|rows| {
+        let order = next_order(rows, &group, &tunnel_id);
+        let t = rows.get_mut(&tunnel_id).ok_or("隧道不存在")?;
+        t.group = group;
+        t.sort_order = order;
+        Ok(())
+    })
+    .await?;
+    get_ssh_tunnel(tunnel_id)
+        .await?
+        .ok_or_else(|| "隧道不存在".into())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn get_ssh_tunnel_group_order() -> AppResult<Vec<String>> {
-    let config = crate::storage::get_storage_config()?;
-    let path = config.ssh_tunnel_groups_file();
-    crate::storage::load_json_or_default(&path, "SSH 隧道分组排序")
+    let _guard = MUTATION.lock().await;
+    store::groups(StorageConfig::ssh_tunnel_groups_file)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn reorder_ssh_tunnel_groups(group_order: Vec<String>) -> AppResult<Vec<String>> {
-    let mut seen = std::collections::HashSet::new();
-    let deduped: Vec<String> = group_order
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && seen.insert(s.clone()))
-        .collect();
-
-    let config = crate::storage::get_storage_config()?;
-    config.ensure_dirs()?;
-    let path = config.ssh_tunnel_groups_file();
-    let to_save = deduped.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::storage::save_json_atomic(&path, &to_save, "SSH 隧道分组排序")
-    })
-    .await
-    .map_err(|e| crate::error::AppError::from(format!("写入分组排序线程失败: {}", e)))??;
-
-    Ok(deduped)
+    let _guard = MUTATION.lock().await;
+    store::save_groups(StorageConfig::ssh_tunnel_groups_file, group_order).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn reorder_ssh_tunnels(group: String, ordered_ids: Vec<String>) -> AppResult<()> {
-    ensure_tunnels_loaded().await;
-
-    let target_group = if group.trim().is_empty() {
-        default_group()
-    } else {
-        group.trim().to_string()
-    };
-
-    let backup: Vec<(String, i32)> = {
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        let snapshot: Vec<(String, i32)> = tunnels
-            .values()
-            .filter(|t| t.group == target_group)
-            .map(|t| (t.id.clone(), t.sort_order))
-            .collect();
-
-        let mut assigned = std::collections::HashSet::new();
-        let mut next_idx: i32 = 0;
-        for id in &ordered_ids {
-            if let Some(t) = tunnels.get_mut(id) {
-                if t.group == target_group && assigned.insert(id.clone()) {
-                    t.sort_order = next_idx;
-                    next_idx += 1;
-                }
-            }
-        }
-        // 未出现在 ordered_ids 中的同组项按原顺序排在后面
-        let mut remaining: Vec<(String, i32, String)> = tunnels
-            .values()
-            .filter(|t| t.group == target_group && !assigned.contains(&t.id))
-            .map(|t| (t.id.clone(), t.sort_order, t.created_at.clone()))
-            .collect();
-        remaining.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
-        for (id, _, _) in remaining {
-            if let Some(t) = tunnels.get_mut(&id) {
-                t.sort_order = next_idx;
-                next_idx += 1;
-            }
-        }
-        snapshot
-    };
-
-    if let Err(e) = save_tunnels_to_file().await {
-        let mut tunnels = SSH_TUNNELS.lock().await;
-        for (id, old_order) in backup {
-            if let Some(t) = tunnels.get_mut(&id) {
-                t.sort_order = old_order;
-            }
-        }
-        return Err(e);
-    }
-
-    Ok(())
+    let _guard = MUTATION.lock().await;
+    ensure_tunnels_loaded().await?;
+    let group = store::group_name(Some(group));
+    commit(|rows| {
+        store::reorder(
+            rows.values_mut()
+                .filter(|t| t.group == group)
+                .map(|t| (t.id.as_str(), t.created_at.as_str(), &mut t.sort_order)),
+            &ordered_ids,
+        );
+        Ok(())
+    })
+    .await
 }

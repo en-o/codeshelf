@@ -238,22 +238,9 @@
 ### AUD-006 · P1 · SSH 必须验证服务端身份
 
 - [x] 状态：已整改。首次确认、别名解析与密钥变更的回归使用本机隔离 SSH 桩和临时主机记录，见[隧道稳定性专项](specs/20261230-04-SSH隧道与内网穿透稳定性专项.md)。
-- 实现说明：
-  - 新增 `src-tauri/src/commands/toolbox/ssh_hostkey.rs`，正向与反向隧道共用同一套策略
-    （两边各写一份的话，迟早有一边忘了加）。
-  - 用 russh 自带的 `check_known_hosts` / `learn_known_hosts`，直接读写
-    **`~/.ssh/known_hosts`** —— 不另建一套存储，用户可以用 `ssh-keygen -R` 审计和撤销。
-  - 三档判定：已记录且匹配 → 放行；**已变更 → 一律拒绝**，界面上没有「继续」按钮；
-    未记录 → 拒绝并走 TOFU 确认。
-  - 首次确认：`ssh_probe_host_key` 只取公钥不发送任何凭据（handler 拿到 key 后返回 false
-    中断握手）；`ssh_trust_host_key` 重新探测并**核对用户界面上看到的那个指纹**后才写入，
-    避免"展示 A 的指纹、信任了 B 的密钥"。
-  - 前端 `src/services/ssh/hostKeyTrust.ts` 一处收口，正反向隧道的启动都经过它；
-    `useConfirm` 补了一个非 hook 的 `confirmDialog`，供 service 层调用。
-  - `describe_connect_error` 给被拒的握手补一句可执行提示 + `HOSTKEY_NOT_TRUSTED` 标记，
-    否则用户只看到泛化的"SSH 连接失败"。
-- 风险：SSH 与反向 SSH 的 `check_server_key` 对任意密钥返回成功，在恶意热点、DNS/ARP 劫持场景下
-  可泄露密码并让隧道流量被截获或篡改。
+- 正向和反向隧道共用 [SSH 登录](../src-tauri/src/commands/toolbox/ssh_auth.rs)和[主机密钥检查](../src-tauri/src/commands/toolbox/ssh_hostkey.rs)。别名解析得到的主机与端口同时用于连接、指纹确认和运行中展示。
+- 未记录的主机在认证前中止握手。[确认弹窗](../src/services/ssh/hostKeyTrust.ts)展示本次握手的地址、算法和指纹。后端核对最近收到的公钥和用户确认的指纹，并再次检查已有记录后才写入 `~/.ssh/known_hosts`。重试仍须验证服务器身份。
+- 已记录且匹配的主机可连接。已记录的密钥不匹配或主机记录不可读时拒绝连接，界面不提供跳过校验的入口。
 - 涉及位置：
   - `src-tauri/src/commands/toolbox/ssh_tunnel/mod.rs`
   - `src-tauri/src/commands/toolbox/reverse_tunnel/runtime.rs`
@@ -265,22 +252,16 @@
 
 ### AUD-007 · P1 · SSH 密码和 passphrase 不得明文导出
 
-- [~] 状态：**部分整改**。已完成导出脱敏与日志保护。导入后补填凭据和列表轮询脱敏纳入[隧道稳定性专项](specs/20261230-04-SSH隧道与内网穿透稳定性专项.md)。本机静态存储仍是明文，见下方「未完成」。
-- 实现说明（已完成部分）：
-  - 正向与反向隧道的 `stripForExport` 现在清空 **password 与 passphrase**（原来只清私钥路径，
-    密码是"保留"的），导出的 JSON 不含任何秘密；两个导出弹窗的文案同步改成
-    「私钥路径、密码和 passphrase 都不会导出，导入后需重新填写」。
-  - `SshAuthMethod` **去掉 derive(Debug)**，手写只暴露形状不暴露内容的实现
-    （`<redacted>` / `<none>`）。`SshTunnel` 和 `ReverseTunnel` 都 derive 了 Debug，
-    任何一处 `{:?}` 打日志或拼错误串都会把密码原样吐出来 —— 这是"日志和错误中不出现秘密"的根因。
+- [~] **部分整改**。导出脱敏、列表脱敏、日志保护和导入后补填已通过[隧道稳定性专项](specs/20261230-04-SSH隧道与内网穿透稳定性专项.md)回归。本机静态存储仍是明文。
+- [凭据处理](../src-tauri/src/commands/toolbox/tunnel_store.rs)清空命令返回值中的密码、私钥路径和口令，只返回是否保存的标志。普通编辑可沿用已保存的凭据，更换登录主机、端口或用户时重新填写密码。认证结构的 Debug 输出不含凭据值。
+- [导入与导出](../src/services/ssh/tunnelConfig.ts)只保留认证类型和 SSH 别名。旧导出文件即使包含密码也不会重新导入该密码。缺少必要凭据时禁止启动。导出仍包含业务地址及可选的外部回调 URL，分享前需核对内容。
 - 未完成（需要产品决策，不要当成已验收）：
   - `ssh_tunnels.json` / `reverse_tunnels.json` 里的 password / passphrase 仍是明文落盘。
   - 引入系统凭据存储（keyring/Keychain/DPAPI/secret-service）是一个独立改动，
     而且现状与 `ai_providers.json` 的 API key 一致 —— 只给 SSH 加密、API key 不管，
     既不一致也解决不了同一类风险。建议单开一条「应用级秘密统一存储」的条目一并处理，
     而不是在本条里只改一半。
-- 风险：隧道配置会明文持久化 password/passphrase；导出仅移除私钥路径，界面提示没有说明凭据仍在，
-  用户分享 JSON 时可能泄露账户秘密。
+- 剩余风险在于分享或泄露原始本地配置及其备份，仍可暴露账户秘密。
 - 涉及位置：
   - `src/pages/Toolbox/ssh-tunnel/useSshTunnel.ts`
   - `src/pages/Toolbox/ssh-tunnel/ExportDialog.tsx`

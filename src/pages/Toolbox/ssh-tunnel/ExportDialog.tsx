@@ -117,7 +117,7 @@ export function ExportDialog({ tunnels, onCancel, onConfirm }: ExportDialogProps
                         {t.name}
                       </span>
                       <span className="text-xs text-gray-400 font-mono truncate">
-                        127.0.0.1:{t.localPort} → {t.remoteHost}:{t.remotePort}
+                        {t.exposeLan ? "0.0.0.0" : "127.0.0.1"}:{t.localPort} → {t.remoteHost}:{t.remotePort}
                       </span>
                     </label>
                   ))}

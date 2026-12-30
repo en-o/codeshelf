@@ -3,8 +3,9 @@
 use super::*;
 use crate::commands::toolbox::SshTunnelInput;
 use russh::{keys, server};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
+use tokio::sync::Notify;
 use tokio_rustls::rustls::{
     pki_types::PrivatePkcs8KeyDer, ClientConfig, RootCertStore, ServerConfig,
 };
@@ -55,12 +56,21 @@ impl client::Handler for TestClient {
     }
 }
 
-struct TestServer(TlsAcceptor);
+struct TestServer(TlsAcceptor, Arc<Notify>);
 impl server::Handler for TestServer {
     type Error = russh::Error;
 
     async fn auth_none(&mut self, _: &str) -> Result<server::Auth, Self::Error> {
         Ok(server::Auth::Accept)
+    }
+
+    async fn channel_close(
+        &mut self,
+        _: russh::ChannelId,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.1.notify_one();
+        Ok(())
     }
 
     async fn channel_open_direct_tcpip(
@@ -72,6 +82,20 @@ impl server::Handler for TestServer {
         _: u32,
         _: &mut server::Session,
     ) -> Result<bool, Self::Error> {
+        if port == 6381 {
+            sleep(Duration::from_millis(90)).await;
+            return Ok(true);
+        }
+        if port == 6382 {
+            tokio::spawn(async move {
+                let mut stream = channel.into_stream();
+                let mut request = Vec::new();
+                stream.read_to_end(&mut request).await.unwrap();
+                stream.write_all(&request).await.unwrap();
+                stream.shutdown().await.unwrap();
+            });
+            return Ok(true);
+        }
         if host != "cache.test" || !matches!(port, 6379 | 6380) {
             return Ok(false);
         }
@@ -107,7 +131,10 @@ async fn respond(mut stream: impl AsyncRead + AsyncWrite + Unpin) {
     let _ = stream.shutdown().await;
 }
 
-async fn start_local(port: u16, name: Option<&str>) -> (Arc<SshTunnelController>, SocketAddr) {
+async fn start_local(
+    port: u16,
+    name: Option<&str>,
+) -> (Arc<SshTunnelController>, SocketAddr, Arc<Notify>) {
     let cert = rcgen::generate_simple_self_signed(vec!["cache.test".into()]).unwrap();
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
     let mut roots = RootCertStore::empty();
@@ -116,7 +143,8 @@ async fn start_local(port: u16, name: Option<&str>) -> (Arc<SshTunnelController>
         .with_no_client_auth()
         .with_single_cert(vec![cert.cert.der().clone()], key.into())
         .unwrap();
-    let server = TestServer(TlsAcceptor::from(Arc::new(server_tls)));
+    let closed = Arc::new(Notify::new());
+    let server = TestServer(TlsAcceptor::from(Arc::new(server_tls)), closed.clone());
     let host_key =
         keys::PrivateKey::from(keys::ssh_key::private::Ed25519Keypair::from_seed(&[1; 32]));
     let client = TestClient(host_key.public_key().clone());
@@ -141,6 +169,9 @@ async fn start_local(port: u16, name: Option<&str>) -> (Arc<SshTunnelController>
     tunnel.remote_tls = name.is_some();
     tunnel.remote_tls_sni = name.map(str::to_owned);
     let mut target = Target::new(&tunnel).unwrap();
+    if port == 6381 {
+        target.open_timeout = Duration::from_millis(35);
+    }
     if let Some(tls) = &mut target.tls {
         // 信任范围限定在本次用例的临时证书，不读写系统钥匙串。
         tls.connector = TlsConnector::from(Arc::new(
@@ -152,21 +183,30 @@ async fn start_local(port: u16, name: Option<&str>) -> (Arc<SshTunnelController>
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let ctrl = Arc::new(SshTunnelController::new());
-    let shared = Arc::new(Mutex::new(Some(Arc::new(handle))));
-    *ctrl.listener_task.lock().await = Some(tokio::spawn(run_tunnel_server(
-        "local-test".into(),
-        listener,
-        Arc::new(target),
-        shared,
-        ctrl.clone(),
-    )));
-    (ctrl, addr)
+    let task_ctrl = ctrl.clone();
+    *ctrl.task.lock().await = Some(tokio::spawn(async move {
+        run_tunnel_server(&listener, Arc::new(target), handle, &task_ctrl).await
+    }));
+    (ctrl, addr, closed)
+}
+
+async fn stop(ctrl: &SshTunnelController) {
+    ctrl.stop();
+    timeout(
+        Duration::from_secs(2),
+        ctrl.task.lock().await.take().unwrap(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert_eq!(ctrl.get_stats().0, 0);
 }
 
 #[tokio::test]
 async fn plain_client_can_ping_and_scan_through_tcp_and_tls() {
     for (port, name) in [(6380, None), (6379, Some(""))] {
-        let (ctrl, addr) = start_local(port, name).await;
+        let (ctrl, addr, _) = start_local(port, name).await;
         let mut output = String::new();
         let check = ctrl.probe(addr.port(), &mut output);
         let query = async {
@@ -195,16 +235,14 @@ async fn plain_client_can_ping_and_scan_through_tcp_and_tls() {
             .unwrap()
             .unwrap();
         assert_eq!(&pong, b"+PONG\r\n");
-        ctrl.stop();
-        unregister("local-test", &ctrl).await;
-        assert_eq!(ctrl.get_stats().0, 0);
+        stop(&ctrl).await;
         TcpListener::bind(addr).await.unwrap();
     }
 }
 
 #[tokio::test]
 async fn tcp_alone_cannot_speak_to_a_tls_only_service() {
-    let (ctrl, addr) = start_local(6379, None).await;
+    let (ctrl, addr, _) = start_local(6379, None).await;
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(b"PING\r\n").await.unwrap();
     let mut reply = Vec::new();
@@ -213,7 +251,7 @@ async fn tcp_alone_cannot_speak_to_a_tls_only_service() {
         .unwrap()
         .unwrap();
     assert!(!reply.starts_with(b"+PONG"));
-    ctrl.stop();
+    stop(&ctrl).await;
 }
 
 #[tokio::test]
@@ -222,7 +260,7 @@ async fn local_listener_cannot_mask_channel_or_certificate_failure() {
         (6399, None, "SSH"),
         (6379, Some("wrong.test"), "TLS 握手失败"),
     ] {
-        let (ctrl, addr) = start_local(port, name).await;
+        let (ctrl, addr, _) = start_local(port, name).await;
         let mut output = String::new();
         assert!(
             !ctrl.probe(addr.port(), &mut output).await.unwrap(),
@@ -233,6 +271,57 @@ async fn local_listener_cannot_mask_channel_or_certificate_failure() {
             "{output}"
         );
         assert_eq!(output.contains("远端 TCP"), name.is_some());
-        ctrl.stop();
+        stop(&ctrl).await;
     }
+}
+
+#[tokio::test]
+async fn delayed_channel_confirmation_is_closed_even_after_timeout() {
+    let (ctrl, addr, closed) = start_local(6381, None).await;
+    for _ in 0..3 {
+        let mut output = String::new();
+        assert!(!ctrl.probe(addr.port(), &mut output).await.unwrap());
+        assert!(output.contains("超时"), "{output}");
+        assert_eq!(ctrl.get_stats().0, 0);
+        timeout(Duration::from_secs(1), closed.notified())
+            .await
+            .unwrap();
+    }
+    stop(&ctrl).await;
+}
+
+#[tokio::test]
+async fn client_half_close_still_receives_response() {
+    let (ctrl, addr, _) = start_local(6382, None).await;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(b"reply only after EOF").await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut response = Vec::new();
+    timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response, b"reply only after EOF");
+    stop(&ctrl).await;
+}
+
+#[tokio::test]
+async fn local_port_conflict_fails_before_ssh_and_does_not_touch_existing_listener() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut tunnel: SshTunnel = serde_json::from_str(LEGACY).unwrap();
+    tunnel.local_port = addr.port();
+    tunnel.ssh_host = "127.0.0.1".into();
+    tunnel.ssh_port = addr.port();
+    let err = run_tunnel(tunnel, Arc::new(SshTunnelController::new()), &mut None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("本机") && err.contains(&addr.to_string()),
+        "{err}"
+    );
+    let client = TcpStream::connect(addr).await.unwrap();
+    let (_, peer) = listener.accept().await.unwrap();
+    assert_eq!(peer, client.local_addr().unwrap());
 }

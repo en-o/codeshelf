@@ -72,27 +72,45 @@ pub fn parse_json_or_backup<T: serde::de::DeserializeOwned + Default>(
     path: &Path,
     content: &str,
 ) -> T {
-    match serde_json::from_str(content) {
+    match parse_json_or_backup_checked(path, content) {
         Ok(v) => v,
         Err(e) => {
-            let file_name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "file".to_string());
-            let backup = path.with_file_name(format!(
-                "{}.corrupt-{}",
-                file_name,
-                chrono::Utc::now().timestamp()
-            ));
-            log::error!(
-                "解析 {} 失败（{}），已将损坏文件备份到 {} 并回退默认值",
-                path.display(),
-                e,
-                backup.display()
-            );
-            let _ = std::fs::rename(path, &backup);
+            log::error!("{}", e);
             T::default()
         }
+    }
+}
+
+/// 可编辑配置需要把备份结果交给调用方，防止备份失败后覆盖原件。
+fn parse_json_or_backup_checked<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    content: &str,
+) -> crate::error::AppResult<T> {
+    serde_json::from_str(content).map_err(|error| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let backup = path.with_file_name(format!(
+            "{name}.corrupt-{}", chrono::Utc::now().format("%s%f")
+        ));
+        // serde 的类型错误可能包含原文（包括凭据），只报告位置。
+        let reason = format!("{name} 格式错误（第 {} 行，第 {} 列）", error.line(), error.column());
+        match std::fs::rename(path, &backup) {
+            Ok(()) => crate::error::AppError::other(format!(
+                "{reason}，原文件已备份至 {}。可修复后放回原处，或重试以空配置继续。", backup.display()
+            )),
+            Err(e) => crate::error::AppError::other(format!("{reason}，备份失败，保留原文件：{e}")),
+        }
+    })
+}
+
+/// 仅首次无文件可直接使用默认值。读取、解析或备份异常均中断本次操作。
+pub fn load_json_checked<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+    label: &str,
+) -> crate::error::AppResult<T> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => parse_json_or_backup_checked(path, &content),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(crate::error::AppError::other(format!("读取{label}失败：{e}"))),
     }
 }
 

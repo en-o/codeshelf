@@ -1,30 +1,18 @@
-// 内网穿透（公网映射）模块 —— 等价 `ssh -N -R bindAddr:remotePort:localHost:localPort user@sshHost`
-//
-// 与 ssh_tunnel（正向 `-L`）方向相反：这里通过 SSH **反向转发** 把本地服务暴露到
-// 用户自己的 VPS 公网端口，用于开发调试（如微信回调只能填外网域名/IP，本地收不到）。
-//
-// 设计要点：
-// - 完全独立于 ssh_tunnel，仅复用共享的 `SshAuthMethod` 数据枚举，不触碰其任何文件。
-// - 底层同样用 russh 纯 Rust 客户端；连接认证后调用 `tcpip_forward` 请求 VPS 监听，
-//   入站连接经 Handler 回调 `server_channel_open_forwarded_tcpip` 回流，拨号本地服务对拷。
-// - 安全：remote_bind_addr 默认 127.0.0.1（仅 VPS 本机可达，建议配 nginx 反代）；
-//   暴露公网（0.0.0.0）需前端显式确认，且 VPS 需 `GatewayPorts yes`。
-//
-// 子模块：
-// - auth:    connect_and_authenticate（自带一份，复用 SshAuthMethod）
-// - runtime: tcpip_forward + 入站回调对拷 + 重连监督器
-// - commands: Tauri 命令（CRUD + start/stop + get + stats）
+// SSH 反向端口转发（-R）。地址为客户端的申请，实际监听由服务端 GatewayPorts 决定。
+// 与正向隧道共享登录、通道复制及保存逻辑，配置文件和运行实例独立。
 
+use super::tunnel_store;
 use super::SshAuthMethod;
 use crate::error::AppResult;
 use crate::storage;
 use once_cell::sync::Lazy;
-use russh::client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 mod auth;
 mod commands;
@@ -73,15 +61,16 @@ pub struct ReverseTunnel {
     pub ssh_user: String,
     /// 认证方式（复用共享枚举）
     pub auth: SshAuthMethod,
-    /// VPS 上的监听地址：127.0.0.1=仅本机可达（安全，配 nginx 反代）；
-    /// 0.0.0.0=对公网开放（危险，需 VPS `GatewayPorts yes`）
+    /// 请求 SSH 服务器绑定的地址（实际监听由服务端决定）
     #[serde(default = "default_bind_addr")]
     pub remote_bind_addr: String,
-    /// VPS 上对外暴露的端口
+    /// 向 SSH 服务器申请的监听端口
     pub remote_port: u16,
-    /// 可选域名，仅用于展示与拼接公网 URL（不参与转发逻辑）
+    /// 保留旧版域名备注，不据此推断回调地址
     #[serde(default)]
     pub domain: Option<String>,
+    #[serde(default)]
+    pub callback_url: Option<String>,
     #[serde(default = "default_stopped")]
     pub status: String,
     #[serde(default)]
@@ -120,10 +109,16 @@ pub struct ReverseTunnelInput {
     pub ssh_user: Option<String>,
     pub auth: SshAuthMethod,
     #[serde(default)]
+    pub keep_secret: bool,
+    #[serde(default)]
+    pub keep_key: bool,
+    #[serde(default)]
     pub remote_bind_addr: Option<String>,
     pub remote_port: u16,
     #[serde(default)]
     pub domain: Option<String>,
+    #[serde(default)]
+    pub callback_url: Option<String>,
     #[serde(default)]
     pub auto_reconnect: Option<bool>,
     #[serde(default)]
@@ -149,45 +144,43 @@ pub(super) static TUNNELS_LOADED: Lazy<Arc<Mutex<bool>>> =
     Lazy::new(|| Arc::new(Mutex::new(false)));
 
 /// 控制器（用于停止/统计）
-pub(super) static REVERSE_CONTROLLERS: Lazy<Arc<Mutex<HashMap<String, Arc<ReverseTunnelController>>>>> =
-    Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
+pub(super) static REVERSE_CONTROLLERS: Lazy<
+    Arc<Mutex<HashMap<String, Arc<ReverseTunnelController>>>>,
+> = Lazy::new(|| Arc::new(Mutex::new(HashMap::new())));
 
 /// 隧道控制器（与 ssh_tunnel 同构，但本模块自带，互不影响）
 pub(super) struct ReverseTunnelController {
-    stop: AtomicBool,
+    stop: CancellationToken,
+    task: Mutex<Option<tokio::task::JoinHandle<AppResult<()>>>>,
+    endpoint: std::sync::Mutex<Option<(String, u16, String)>>,
+    /// 仅在登记/取走子任务时持锁，等待退出时不持锁。
+    forwards: std::sync::Mutex<JoinSet<()>>,
     connections: AtomicU32,
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
     reconnects: AtomicU32,
-    reconnect_notify: Notify,
 }
 
 impl ReverseTunnelController {
     pub(super) fn new() -> Self {
         Self {
-            stop: AtomicBool::new(false),
+            stop: CancellationToken::new(),
+            task: Mutex::new(None),
+            endpoint: Default::default(),
+            forwards: Default::default(),
             connections: AtomicU32::new(0),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
             reconnects: AtomicU32::new(0),
-            reconnect_notify: Notify::new(),
         }
     }
 
     pub(super) fn is_stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        self.stop.is_cancelled()
     }
 
     pub(super) fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
-    }
-
-    pub(super) fn request_reconnect(&self) {
-        self.reconnect_notify.notify_one();
-    }
-
-    pub(super) async fn wait_reconnect_signal(&self) {
-        self.reconnect_notify.notified().await;
+        self.stop.cancel();
     }
 
     pub(super) fn inc_reconnects(&self) {
@@ -230,73 +223,36 @@ impl ReverseTunnelController {
 pub(super) struct ReverseClient {
     pub(super) local_host: String,
     pub(super) local_port: u16,
+    pub(super) remote_port: u16,
     pub(super) controller: Arc<ReverseTunnelController>,
     /// 主机密钥校验用（策略与正向隧道共用，见 `super::ssh_hostkey`）
     pub(super) ssh_host: String,
     pub(super) ssh_port: u16,
-    /// 入站并发连接限流信号量，防止公网连接洪峰耗尽文件描述符与内存
-    pub(super) conn_semaphore: Arc<tokio::sync::Semaphore>,
+    pub(super) tunnel_id: String,
+    pub(super) session_stop: CancellationToken,
 }
-
-/// 监督器共享的「当前 SSH 句柄」槽；重连时整体替换。
-pub(super) type ReverseSharedHandle = Arc<Mutex<Option<Arc<client::Handle<ReverseClient>>>>>;
 
 // ============== 持久化 ==============
 
-pub(super) async fn ensure_tunnels_loaded() {
+pub(super) async fn ensure_tunnels_loaded() -> AppResult<()> {
     let mut loaded = TUNNELS_LOADED.lock().await;
     if !*loaded {
-        match load_tunnels_from_file() {
-            Ok(map) => {
-                let mut tunnels = REVERSE_TUNNELS.lock().await;
-                *tunnels = map;
-                *loaded = true;
-            }
-            Err(e) => {
-                log::warn!("加载内网穿透隧道失败，将在下次重试: {}", e);
+        let path = tunnel_store::config()?.reverse_tunnels_file();
+        let rows: Vec<ReverseTunnel> = storage::load_json_checked(&path, "内网穿透")?;
+        let mut map = HashMap::new();
+        for mut t in rows {
+            t.status = "stopped".into();
+            t.connections = 0;
+            t.bytes_in = 0;
+            t.bytes_out = 0;
+            t.last_error = None;
+            t.reconnects = 0;
+            if map.insert(t.id.clone(), t).is_some() {
+                return Err("读取内网穿透失败，存在重复的隧道 ID，请修复原文件后重试".into());
             }
         }
+        *REVERSE_TUNNELS.lock().await = map;
+        *loaded = true;
     }
-}
-
-fn load_tunnels_from_file() -> AppResult<HashMap<String, ReverseTunnel>> {
-    let config = storage::get_storage_config()?;
-    let path = config.reverse_tunnels_file();
-
-    let arr: Vec<ReverseTunnel> = storage::load_json_or_default(&path, "内网穿透隧道")?;
-
-    let mut map = HashMap::new();
-    for mut t in arr {
-        // 运行期字段加载时重置
-        t.status = "stopped".to_string();
-        t.connections = 0;
-        t.bytes_in = 0;
-        t.bytes_out = 0;
-        t.last_error = None;
-        t.reconnects = 0;
-        map.insert(t.id.clone(), t);
-    }
-
-    log::info!("共加载 {} 个内网穿透隧道", map.len());
-    Ok(map)
-}
-
-pub(super) async fn save_tunnels_to_file() -> AppResult<()> {
-    let config = storage::get_storage_config()?;
-    config.ensure_dirs()?;
-
-    let content = {
-        let tunnels = REVERSE_TUNNELS.lock().await;
-        let data: Vec<&ReverseTunnel> = tunnels.values().collect();
-        serde_json::to_string(&data)
-            .map_err(|e| crate::error::AppError::from(format!("序列化内网穿透隧道失败: {}", e)))?
-    };
-
-    let path = config.reverse_tunnels_file();
-    tokio::task::spawn_blocking(move || crate::storage::write_atomic(&path, content))
-        .await
-        .map_err(|e| crate::error::AppError::from(format!("写入内网穿透隧道线程失败: {}", e)))?
-        .map_err(|e| crate::error::AppError::from(format!("写入内网穿透隧道失败: {}", e)))?;
-
     Ok(())
 }

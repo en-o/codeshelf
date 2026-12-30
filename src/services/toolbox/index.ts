@@ -149,6 +149,10 @@ export async function addSshTunnel(input: SshTunnelInput): Promise<SshTunnel> {
   return invoke("add_ssh_tunnel", { input });
 }
 
+export async function importSshTunnels(inputs: SshTunnelInput[]): Promise<void> {
+  return invoke("import_ssh_tunnels", { inputs });
+}
+
 export async function updateSshTunnel(
   tunnelId: string,
   input: SshTunnelInput
@@ -209,6 +213,10 @@ export async function addReverseTunnel(
   input: ReverseTunnelInput
 ): Promise<ReverseTunnel> {
   return invoke("add_reverse_tunnel", { input });
+}
+
+export async function importReverseTunnels(inputs: ReverseTunnelInput[]): Promise<void> {
+  return invoke("import_reverse_tunnels", { inputs });
 }
 
 export async function updateReverseTunnel(

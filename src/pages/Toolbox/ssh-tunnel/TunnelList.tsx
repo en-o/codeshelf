@@ -19,6 +19,7 @@ import {
 import type { SshTunnel } from "@/types/toolbox";
 import { DEFAULT_SSH_GROUP } from "@/types/toolbox";
 import { formatBytes } from "@/services/toolbox";
+import { missingCredential, sshEndpoint } from "@/services/ssh/tunnelConfig";
 import {
   buildOrderedTunnelGroups,
   ItemReorderControls,
@@ -59,11 +60,6 @@ function authBadge(t: SshTunnel) {
       ssh_config: {t.auth.hostAlias}
     </span>
   );
-}
-
-/** 私钥认证但缺少私钥路径（多见于导入后）——提醒用户重新设置 */
-function needsKeyPath(t: SshTunnel) {
-  return t.auth.type === "key" && !t.auth.keyPath;
 }
 
 export function TunnelList({
@@ -118,8 +114,9 @@ export function TunnelList({
   }
 
   function renderCard(t: SshTunnel, groupName: string, items: SshTunnel[], index: number) {
-    const isActive = t.status === "running" || t.status === "reconnecting";
-    const reconnecting = t.status === "reconnecting";
+    const isActive = t.status !== "stopped";
+    const pending = t.status === "starting" || t.status === "reconnecting";
+    const missing = missingCredential(t);
     const currentGroup = t.group || DEFAULT_SSH_GROUP;
     const otherGroups = groups.filter((g) => g !== currentGroup);
     const isItemDragOver =
@@ -182,7 +179,7 @@ export function TunnelList({
                 className={`w-2.5 h-2.5 rounded-full ${
                   t.status === "running"
                     ? "bg-green-500 animate-pulse"
-                    : reconnecting
+                    : pending
                       ? "bg-amber-500 animate-pulse"
                       : "bg-gray-300"
                 }`}
@@ -192,7 +189,13 @@ export function TunnelList({
             <div className="min-w-0">
               <h4 className="font-medium text-gray-900 dark:text-white flex items-center gap-2">
                 <span>{t.name}</span>
-                <span className="text-xs text-gray-400">SSH 隧道</span>
+                <span className="text-xs text-gray-400">{t.status === "running" ? "运行中" : pending ? "" : "已停止"}</span>
+                {pending && (
+                  <span className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+                    <RefreshCw size={11} className="animate-spin" />
+                    {t.status === "starting" ? "启动中" : "重连中"}
+                  </span>
+                )}
               </h4>
 
               <div className="flex items-center gap-2 mt-1">
@@ -200,7 +203,7 @@ export function TunnelList({
                   className={`text-sm font-mono ${
                     t.status === "running"
                       ? "text-emerald-500"
-                      : reconnecting
+                      : pending
                         ? "text-amber-500"
                         : "text-gray-400"
                   }`}
@@ -210,7 +213,7 @@ export function TunnelList({
                 <button
                   onClick={() => callbacks.onCopyLocal(t)}
                   className="p-1 hover:bg-gray-100 dark:hover:bg-gray-800 rounded transition-colors"
-                  title="复制本地地址"
+                  title="复制本机回环地址"
                 >
                   {copiedId === t.id ? (
                     <Check size={14} className="text-green-500" />
@@ -218,12 +221,14 @@ export function TunnelList({
                     <Copy size={14} className="text-gray-400" />
                   )}
                 </button>
+                {t.exposeLan && (
+                  <span className="text-xs text-red-500" title="其他设备可能通过此端口访问远端服务">所有 IPv4 网卡</span>
+                )}
               </div>
 
               <div className="flex items-center gap-2 mt-1 text-sm text-gray-500 flex-wrap">
                 <span className="font-mono">
-                  {t.sshUser ? `${t.sshUser}@` : ""}
-                  {t.sshHost}:{t.sshPort}
+                  {sshEndpoint(t)}
                 </span>
                 <span className="text-gray-400">→</span>
                 <span className="font-mono break-all">
@@ -239,19 +244,11 @@ export function TunnelList({
                   </span>
                 )}
                 {authBadge(t)}
-                {needsKeyPath(t) && (
+                {missing && (
                   <span
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400"
-                    title="导入的私钥隧道缺少私钥路径，请编辑后重新设置"
                   >
-                    <KeyRound size={11} />
-                    需设置私钥
-                  </span>
-                )}
-                {reconnecting && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
-                    <RefreshCw size={11} className="animate-spin" />
-                    重连中…
+                    {missing}
                   </span>
                 )}
                 {t.autoReconnect && (
@@ -268,7 +265,7 @@ export function TunnelList({
               {t.lastError && (
                 <div className="flex items-start gap-1 mt-2 text-xs text-red-500">
                   <AlertCircle size={12} className="mt-0.5 flex-shrink-0" />
-                  <span className="line-clamp-2">{t.lastError}</span>
+                  <span className="line-clamp-2" title={t.lastError}>{t.lastError}</span>
                 </div>
               )}
             </div>
@@ -288,31 +285,30 @@ export function TunnelList({
               </div>
             )}
 
-            {reconnecting && <div className="text-sm text-amber-500">重连中…</div>}
-
             <div className="flex items-center gap-1">
+              {t.status === "running" && (
+                <button
+                  onClick={() => callbacks.onTest(t)}
+                  className="p-2 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded-lg transition-colors text-emerald-500"
+                  title="测试连通性"
+                >
+                  <PlugZap size={16} />
+                </button>
+              )}
               {isActive ? (
-                <>
-                  <button
-                    onClick={() => callbacks.onTest(t)}
-                    className="p-2 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded-lg transition-colors text-emerald-500"
-                    title="测试连通性"
-                  >
-                    <PlugZap size={16} />
-                  </button>
-                  <button
-                    onClick={() => callbacks.onStop(t.id)}
-                    className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors text-red-500"
-                    title="停止"
-                  >
-                    <Square size={16} />
-                  </button>
-                </>
+                <button
+                  onClick={() => callbacks.onStop(t.id)}
+                  className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors text-red-500"
+                  title="停止"
+                >
+                  <Square size={16} />
+                </button>
               ) : (
                 <button
+                  disabled={!!missing}
                   onClick={() => callbacks.onStart(t.id)}
-                  className="p-2 hover:bg-green-50 dark:hover:bg-green-900/20 rounded-lg transition-colors text-green-500"
-                  title="启动"
+                  className="p-2 hover:bg-green-50 dark:hover:bg-green-900/20 rounded-lg transition-colors text-green-500 disabled:opacity-40"
+                  title={missing || "启动"}
                 >
                   <Play size={16} />
                 </button>
@@ -366,24 +362,20 @@ export function TunnelList({
                 <CopyPlus size={16} />
               </button>
 
-              {!isActive && (
-                <>
-                  <button
-                    onClick={() => callbacks.onEdit(t)}
-                    className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors text-gray-500"
-                    title="编辑"
-                  >
-                    <Edit2 size={16} />
-                  </button>
-                  <button
-                    onClick={() => callbacks.onRemove(t)}
-                    className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors text-red-500"
-                    title="删除"
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </>
-              )}
+              <button
+                onClick={() => callbacks.onEdit(t)}
+                className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors text-gray-500"
+                title="编辑"
+              >
+                <Edit2 size={16} />
+              </button>
+              <button
+                onClick={() => callbacks.onRemove(t)}
+                className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors text-red-500"
+                title="删除"
+              >
+                <Trash2 size={16} />
+              </button>
             </div>
           </div>
         </div>

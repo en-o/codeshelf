@@ -1,15 +1,14 @@
-// 内网穿透（公网映射）—— 通过 SSH 反向隧道把本地服务暴露到你自己的 VPS 公网端口。
+// 内网穿透（公网映射）—— 向 SSH 服务器申请监听端口，将连接转到本地服务。
 // 典型用途：微信/支付等回调只能填外网域名/IP 时，把本地开发服务临时映射出去调试。
 //
 // 独立于「SSH 隧道」工具（那个是正向 -L），本页是反向 -R。后端见 reverse_tunnel 模块。
 
 import { useEffect, useMemo, useState } from "react";
-import { open, save } from "@tauri-apps/plugin-dialog";
-import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
+import { save } from "@tauri-apps/plugin-dialog";
+import { writeTextFile } from "@tauri-apps/plugin-fs";
 import {
   AlertTriangle,
   BookOpen,
-  Copy,
   CopyPlus,
   FileDown,
   FileUp,
@@ -25,8 +24,10 @@ import {
 import { Button, showToast } from "@/components/ui";
 import { LoadingSpinner } from "@/components/common";
 import { ToolPanelHeader } from "../ToolPanelHeader";
-import { usePolling } from "@/hooks/usePolling";
-import { formatBytes as fmtBytes } from "@/utils/format";
+import { useTunnelList } from "../shared/useTunnelList";
+import { GatewayPolicy, TunnelLoadError } from "../shared/TunnelMessages";
+import { importTunnelConfig } from "../shared/importTunnelConfig";
+import { ReverseTunnelDetails } from "./ReverseTunnelDetails";
 import { ReverseTunnelHelpDialog } from "./ReverseTunnelHelp";
 import { ReverseTunnelExportDialog } from "./ReverseTunnelExportDialog";
 import { TunnelFormDialog } from "./TunnelFormDialog";
@@ -51,19 +52,12 @@ import {
   TunnelGroupHeader,
   TunnelGroupsToolbar,
 } from "../shared/tunnelGrouping";
-import { startWithHostKeyTrust } from "@/services/ssh/hostKeyTrust";
+import { exportTunnel, missingCredential, REVERSE_FILE, supportedBind } from "@/services/ssh/tunnelConfig";
 import { DEFAULT_SSH_GROUP } from "@/types/toolbox";
 import type {
   ReverseTunnel as ReverseTunnelModel,
   ReverseTunnelInput,
-  SshAuthMethod,
 } from "@/types/toolbox";
-
-/** 公网访问地址：优先域名，否则 SSH 主机；端口即 VPS 上暴露的端口 */
-function publicUrl(t: ReverseTunnelModel): string {
-  const host = (t.domain && t.domain.trim()) || t.sshHost || "your-vps";
-  return `http://${host}:${t.remotePort}`;
-}
 
 interface ReverseTunnelProps {
   onBack: () => void;
@@ -73,14 +67,16 @@ interface ReverseTunnelProps {
 type FormState = { mode: "create" | "edit"; initial: ReverseTunnelModel | null };
 
 export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
-  const [tunnels, setTunnels] = useState<ReverseTunnelModel[]>([]);
-  const [groupOrder, setGroupOrder] = useState<string[]>([]);
+  const {
+    tunnels, setTunnels, groupOrder, setGroupOrder, loading, loadError, loadAll, refresh,
+    handleStart, handleStop, cancelStart,
+  } = useTunnelList(getReverseTunnels, getReverseTunnelGroupOrder, startReverseTunnel, stopReverseTunnel);
+  const unavailable = loading || !!loadError;
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [draggingGroup, setDraggingGroup] = useState<string | null>(null);
   const [dragOverGroup, setDragOverGroup] = useState<string | null>(null);
   const [draggingItem, setDraggingItem] = useState<{ group: string; id: string } | null>(null);
   const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
   const [sshConfigHosts, setSshConfigHosts] = useState<string[]>([]);
   const [formState, setFormState] = useState<FormState | null>(null);
   const [showHelp, setShowHelp] = useState(false);
@@ -104,20 +100,11 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
   const allExpanded =
     groupNames.length > 0 && groupNames.every((name) => expandedGroups.has(name));
 
-  const hasActiveTunnel = tunnels.some(
-    (t) => t.status === "running" || t.status === "reconnecting",
-  );
-
   useEffect(() => {
-    loadAll();
-    getReverseTunnelGroupOrder()
-      .then(setGroupOrder)
-      .catch((err) => console.warn("读取内网穿透分组排序失败:", err));
     listReverseSshConfigHosts()
       .then(setSshConfigHosts)
       .catch((err) => console.warn("读取 ~/.ssh/config 失败:", err));
   }, []);
-  usePolling(loadAll, 2000, hasActiveTunnel);
 
   function toggleGroup(name: string) {
     setExpandedGroups((prev) => {
@@ -141,7 +128,6 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
   }
 
   async function handleReorderItems(group: string, orderedIds: string[]) {
-    const prev = tunnels;
     const rank = new Map(orderedIds.map((id, i) => [id, i]));
     setTunnels((list) =>
       list.map((t) => {
@@ -153,18 +139,8 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
     try {
       await reorderReverseTunnels(group, orderedIds);
     } catch (err) {
-      setTunnels(prev);
+      void loadAll();
       showToast("error", "保存成员顺序失败", errMsg(err));
-    }
-  }
-
-  async function loadAll() {
-    try {
-      setTunnels(await getReverseTunnels());
-    } catch (err) {
-      console.error("加载内网穿透失败:", err);
-    } finally {
-      setLoading(false);
     }
   }
 
@@ -188,55 +164,29 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
   async function handleFormSubmit(input: ReverseTunnelInput) {
     try {
       if (formState?.mode === "edit" && formState.initial) {
+        cancelStart(formState.initial.id);
         await updateReverseTunnel(formState.initial.id, input);
       } else {
         await addReverseTunnel(input);
       }
       setFormState(null);
-      loadAll();
     } catch (err) {
-      showToast("error", `保存失败: ${err}`);
-    }
-  }
-
-  async function handleStart(id: string) {
-    const t = tunnels.find((x) => x.id === id);
-    try {
-      // 首次连接时展示主机密钥指纹让用户确认；密钥变更一律拒绝（见 hostKeyTrust）
-      await startWithHostKeyTrust(t?.sshHost ?? "", t?.sshPort ?? 22, () => startReverseTunnel(id));
-      loadAll();
-    } catch (err) {
-      showToast("error", `启动失败: ${typeof err === "string" ? err : err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  async function handleStop(id: string) {
-    try {
-      await stopReverseTunnel(id);
-      loadAll();
-    } catch (err) {
-      showToast("error", `停止失败: ${err}`);
+      showToast("error", "保存失败", errMsg(err));
+    } finally {
+      await loadAll();
     }
   }
 
   async function confirmRemove() {
     if (!deleteConfirm) return;
+    cancelStart(deleteConfirm.id);
     try {
       await removeReverseTunnel(deleteConfirm.id);
-      loadAll();
     } catch (err) {
-      showToast("error", `删除失败: ${err}`);
+      showToast("error", "删除失败", errMsg(err));
     } finally {
       setDeleteConfirm(null);
-    }
-  }
-
-  async function copyUrl(t: ReverseTunnelModel) {
-    try {
-      await navigator.clipboard.writeText(publicUrl(t));
-      showToast("success", "公网地址已复制");
-    } catch {
-      /* ignore */
+      await loadAll();
     }
   }
 
@@ -251,35 +201,6 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
     } catch (err) {
       showToast("error", `迁移分组失败: ${err}`);
     }
-  }
-
-  // 导出：**一切秘密都不出去**（与正向隧道同一策略）。
-  // 密码 / passphrase 是账户凭据，用户分享 JSON 时会一并泄露；导入方需要重新填。
-  function stripForExport(auth: SshAuthMethod): SshAuthMethod {
-    if (auth.type === "key") {
-      return { type: "key", keyPath: "", passphrase: "" };
-    }
-    if (auth.type === "password") {
-      return { type: "password", password: "" };
-    }
-    return auth;
-  }
-
-  function buildExportItem(t: ReverseTunnelModel) {
-    return {
-      name: t.name,
-      localHost: t.localHost,
-      localPort: t.localPort,
-      sshHost: t.sshHost,
-      sshPort: t.sshPort,
-      sshUser: t.sshUser,
-      auth: stripForExport(t.auth),
-      remoteBindAddr: t.remoteBindAddr,
-      remotePort: t.remotePort,
-      domain: t.domain ?? undefined,
-      autoReconnect: t.autoReconnect,
-      group: t.group || DEFAULT_SSH_GROUP,
-    };
   }
 
   function openExport() {
@@ -298,9 +219,9 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
     }
     try {
       const payload = {
-        type: "codeshelf-reverse-tunnels",
+        type: REVERSE_FILE,
         version: 1,
-        tunnels: list.map(buildExportItem),
+        tunnels: list.map(exportTunnel),
       };
       const filePath = await save({
         title: "导出内网穿透配置",
@@ -316,75 +237,6 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
     }
   }
 
-  // 把导入文件中的一条记录映射为创建输入（缺字段抛错，由上层逐条捕获）
-  function toImportInput(item: any): ReverseTunnelInput {
-    const lp = Number(item?.localPort);
-    const rp = Number(item?.remotePort);
-    if (!item?.name || Number.isNaN(lp) || Number.isNaN(rp)) {
-      throw new Error("字段缺失（名称 / 本地端口 / 公网端口）");
-    }
-    const auth = item?.auth as SshAuthMethod | undefined;
-    if (!auth || !auth.type) throw new Error("缺少认证信息");
-    return {
-      name: String(item.name),
-      localHost: typeof item.localHost === "string" && item.localHost ? item.localHost : "127.0.0.1",
-      localPort: lp,
-      sshHost: typeof item.sshHost === "string" ? item.sshHost : "",
-      sshPort: item.sshPort != null ? Number(item.sshPort) : undefined,
-      sshUser: typeof item.sshUser === "string" && item.sshUser ? item.sshUser : undefined,
-      auth,
-      remoteBindAddr: typeof item.remoteBindAddr === "string" ? item.remoteBindAddr : undefined,
-      remotePort: rp,
-      domain: typeof item.domain === "string" && item.domain ? item.domain : undefined,
-      autoReconnect: typeof item.autoReconnect === "boolean" ? item.autoReconnect : undefined,
-      group: typeof item.group === "string" && item.group ? item.group : DEFAULT_SSH_GROUP,
-    };
-  }
-
-  async function handleImport() {
-    try {
-      const filePath = await open({
-        title: "导入内网穿透配置",
-        multiple: false,
-        directory: false,
-        filters: [{ name: "JSON", extensions: ["json"] }],
-      });
-      if (!filePath) return;
-      const content = await readTextFile(filePath as string);
-      const parsed = JSON.parse(content);
-      const list: any[] = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(parsed?.tunnels)
-          ? parsed.tunnels
-          : [];
-      if (list.length === 0) {
-        showToast("warning", "导入文件中没有可用的映射配置");
-        return;
-      }
-      let success = 0;
-      const failed: string[] = [];
-      const needKey: string[] = [];
-      for (const item of list) {
-        const nm = typeof item?.name === "string" ? item.name : "(未命名)";
-        try {
-          const input = toImportInput(item);
-          await addReverseTunnel(input);
-          success += 1;
-          if (input.auth.type === "key" && !input.auth.keyPath) needKey.push(input.name);
-        } catch (err) {
-          failed.push(`${nm}: ${err}`);
-        }
-      }
-      loadAll();
-      let msg = `导入完成：成功 ${success} 个`;
-      if (failed.length > 0) msg += `，失败 ${failed.length} 个`;
-      if (needKey.length > 0) msg += `；私钥认证的需重新设置私钥路径：${needKey.join("、")}`;
-      showToast(failed.length > 0 ? "warning" : "success", msg);
-    } catch (err) {
-      showToast("error", `导入失败: ${err}`);
-    }
-  }
-
   return (
     <div className="flex flex-col min-h-full">
       <ToolPanelHeader
@@ -397,19 +249,19 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
               <BookOpen size={16} className="mr-2" />
               使用说明
             </Button>
-            <Button onClick={handleImport} variant="secondary" size="sm">
+            <Button onClick={() => importTunnelConfig(REVERSE_FILE, loadAll)} disabled={unavailable} variant="secondary" size="sm">
               <FileUp size={16} className="mr-2" />
               导入
             </Button>
-            <Button onClick={openExport} variant="secondary" size="sm">
+            <Button onClick={openExport} disabled={unavailable} variant="secondary" size="sm">
               <FileDown size={16} className="mr-2" />
               导出
             </Button>
-            <Button onClick={loadAll} disabled={loading} variant="secondary" size="sm">
+            <Button onClick={refresh} disabled={loading} variant="secondary" size="sm">
               <RefreshCw size={16} className={loading ? "animate-spin mr-2" : "mr-2"} />
               刷新
             </Button>
-            <Button onClick={openCreate} variant="primary" size="sm">
+            <Button onClick={openCreate} disabled={unavailable} variant="primary" size="sm">
               <Plus size={16} className="mr-2" />
               新建映射
             </Button>
@@ -423,13 +275,9 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
           <div className="flex gap-2 rounded-lg border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-900/20 p-3 text-xs text-amber-700 dark:text-amber-300">
             <AlertTriangle size={16} className="shrink-0 mt-0.5" />
             <div className="space-y-1">
-              <p className="font-medium">此功能会把本地服务暴露到公网，请谨慎使用</p>
-              <p>
-                需要你<b>自己的 VPS</b>（带公网 IP / 域名、可 SSH 登录）。默认只在 VPS 本机可达
-                （<code className="font-mono">127.0.0.1</code>，建议配 nginx 反代 + HTTPS）；
-                勾选「对公网开放」会绑定 <code className="font-mono">0.0.0.0</code>，此时 VPS 需开启{" "}
-                <code className="font-mono">GatewayPorts</code>，且暴露的本地服务自身无鉴权、
-                公网任何人可达——仅用于临时调试。
+              <p className="font-medium">远端监听可能暴露本地服务。SSH 已接受申请时，仍需独立确认外部可达性。</p>
+              <p className="leading-5">
+                默认申请 <code>127.0.0.1</code>，也可申请 <code>0.0.0.0</code>。<GatewayPolicy />
               </p>
               <button
                 type="button"
@@ -441,14 +289,16 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
             </div>
           </div>
 
-          {loading && tunnels.length === 0 ? (
+          {loadError ? (
+            <TunnelLoadError error={loadError} retry={refresh} />
+          ) : loading && tunnels.length === 0 ? (
             <LoadingSpinner size={32} label="加载中..." className="py-20" />
           ) : tunnels.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-gray-400">
               <Globe size={48} className="mb-4 opacity-50" />
               <p className="text-lg font-medium mb-2 text-gray-700 dark:text-gray-300">暂无映射</p>
               <p className="text-sm mb-4 text-center max-w-md">
-                通过 SSH 反向隧道，把本地端口临时映射到你的 VPS 公网端口
+                通过 SSH 反向隧道，把本地服务临时映射到服务器的指定端口
                 （如微信回调需要外网域名时）
               </p>
               <Button onClick={openCreate} variant="primary">
@@ -515,8 +365,8 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
                   {isExpanded && (
                   <div className="space-y-3 pl-2">
                     {grp.items.map((t, itemIndex) => {
-                      const running = t.status === "running";
-                      const reconnecting = t.status === "reconnecting";
+                      const blocked = supportedBind(t.remoteBindAddr)
+                        ? missingCredential(t) : "请编辑并选择支持的监听地址";
                       const isItemDragOver =
                         draggingItem?.group === grp.name &&
                         draggingItem.id !== t.id &&
@@ -577,72 +427,17 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
                           onMoveUp={() => moveMember(itemIndex, itemIndex - 1)}
                           onMoveDown={() => moveMember(itemIndex, itemIndex + 1)}
                         />
-                        <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`inline-block w-2 h-2 rounded-full ${
-                              running
-                                ? "bg-emerald-500"
-                                : reconnecting
-                                  ? "bg-amber-500 animate-pulse"
-                                  : "bg-gray-300 dark:bg-gray-600"
-                            }`}
-                          />
-                          <h4 className="font-semibold text-gray-900 dark:text-white truncate">
-                            {t.name}
-                          </h4>
-                          <span className="text-xs text-gray-400">
-                            {running ? "运行中" : reconnecting ? "重连中" : "已停止"}
-                          </span>
-                          {t.remoteBindAddr === "0.0.0.0" && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-300">
-                              公网开放
-                            </span>
-                          )}
-                        </div>
-
-                        <p className="text-sm text-gray-500 mt-1.5 font-mono truncate">
-                          {t.localHost}:{t.localPort}
-                          <span className="mx-2 text-gray-400">←</span>
-                          {t.remoteBindAddr}:{t.remotePort} @ {t.sshHost}
-                        </p>
-
-                        <div className="flex items-center gap-1.5 mt-1.5">
-                          <span className="text-xs text-gray-400">公网:</span>
-                          <code className="text-xs font-mono text-blue-600 dark:text-blue-400 truncate">
-                            {publicUrl(t)}
-                          </code>
-                          <button
-                            onClick={() => copyUrl(t)}
-                            className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
-                            title="复制公网地址（用于 webhook 回调）"
-                          >
-                            <Copy size={13} />
-                          </button>
-                        </div>
-
-                        {(running || reconnecting) && (
-                          <p className="text-xs text-gray-400 mt-1.5">
-                            连接 {t.connections} · ↓{fmtBytes(t.bytesIn)} · ↑{fmtBytes(t.bytesOut)}
-                            {t.reconnects > 0 ? ` · 重连 ${t.reconnects}` : ""}
-                          </p>
-                        )}
-                        {t.lastError && (
-                          <p className="text-xs text-red-500 mt-1 truncate" title={t.lastError}>
-                            {t.lastError}
-                          </p>
-                        )}
-                        </div>
+                        <ReverseTunnelDetails tunnel={t} blocked={blocked} />
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {running || reconnecting ? (
+                        {t.status !== "stopped" ? (
                           <Button onClick={() => handleStop(t.id)} variant="secondary" size="sm">
                             <Square size={14} className="mr-1" />
                             停止
                           </Button>
                         ) : (
-                          <Button onClick={() => handleStart(t.id)} variant="primary" size="sm">
+                          <Button onClick={() => handleStart(t.id)} disabled={!!blocked} title={blocked || "启动"} variant="primary" size="sm">
                             <Play size={14} className="mr-1" />
                             启动
                           </Button>
@@ -746,7 +541,7 @@ export function ReverseTunnel({ onBack }: ReverseTunnelProps) {
           <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl w-full max-w-sm mx-4 p-6">
             <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">删除映射</h3>
             <p className="text-sm text-gray-500 mb-6">
-              确定删除「{deleteConfirm.name}」吗？运行中的隧道会先停止。
+              确定删除「{deleteConfirm.name}」吗？若正在连接或运行，会先停止。
             </p>
             <div className="flex justify-end gap-3">
               <Button onClick={() => setDeleteConfirm(null)} variant="secondary">

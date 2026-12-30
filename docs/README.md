@@ -43,6 +43,7 @@ CLAUDE.md            约束层 · 硬性规则，AI 每次会话自动加载
 - [MCP-GATEWAY.md](MCP-GATEWAY.md) — 把接口库暴露给 Claude Code / Codex / Kimi 等 MCP 客户端
 
 ### 用户向
+- [SSH 隧道使用说明](SSH隧道使用说明.md) — 固定端口转发、远端 TLS 和分段检测
 - [内网穿透使用说明](内网穿透使用说明.md) — SSH 反向隧道工具的完整用法
 
 ### 归档

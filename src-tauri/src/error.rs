@@ -33,6 +33,10 @@ pub enum AppError {
     #[error("参数错误: {0}")]
     Invalid(String),
 
+    /// 改正配置或确认主机密钥后才能继续，不进入网络重试。
+    #[error("{0}")]
+    SshPermanent(String),
+
     /// 平台限制、外部命令缺失等无法继续执行的情况。
     #[error("{0}")]
     Other(String),

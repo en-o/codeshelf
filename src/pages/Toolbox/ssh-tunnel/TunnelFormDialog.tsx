@@ -2,9 +2,14 @@ import { FolderOpen, KeyRound, Lock, Settings2 } from "lucide-react";
 import { Button, Input } from "@/components/ui";
 import type { SshTunnel } from "@/types/toolbox";
 import type { AuthType } from "./types";
+import { TunnelAuthNotice } from "../shared/TunnelMessages";
+import { canKeepPassword } from "@/services/ssh/tunnelConfig";
 
 interface TunnelFormDialogProps {
   editing: SshTunnel | null;
+  submitting: boolean;
+  clearPassphrase: boolean;
+  onClearPassphraseChange: (value: boolean) => void;
   formName: string;
   formLocalPort: string;
   samePortName?: string;
@@ -61,6 +66,9 @@ const AUTH_OPTIONS: Array<{
 export function TunnelFormDialog(props: TunnelFormDialogProps) {
   const {
     editing,
+    submitting,
+    clearPassphrase,
+    onClearPassphraseChange,
     formName,
     formLocalPort,
     samePortName,
@@ -106,6 +114,8 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
 
   const isEditing = Boolean(editing);
   const showSshTarget = formAuthType !== "sshConfig";
+  const saved = editing?.auth.type === formAuthType ? editing : null;
+  const savedPassphrase = saved?.hasSavedSecret && !formKeyPath.trim();
 
   return (
     <div className="fixed inset-0 top-8 bg-black/50 flex items-center justify-center z-50">
@@ -116,6 +126,9 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
         <p className="text-xs text-gray-400 mb-4">
           相当于 <code className="font-mono">ssh -N -L 本地:目标主机:远程端口 用户@SSH主机</code>
         </p>
+        {editing && editing.status !== "stopped" && (
+          <p className="text-xs text-amber-600 mb-3">保存会先停止当前隧道，修改后需手动启动。</p>
+        )}
 
         <div className="space-y-4">
           <div>
@@ -217,7 +230,7 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
                 <Input
                   value={formRemoteHost}
                   onChange={(e) => onFormRemoteHostChange(e.target.value)}
-                  placeholder="默认 127.0.0.1"
+                  placeholder="如 127.0.0.1"
                   list="ssh-tunnel-remote-host-datalist"
                 />
                 <datalist id="ssh-tunnel-remote-host-datalist">
@@ -337,7 +350,7 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
                     <Input
                       value={formKeyPath}
                       onChange={(e) => onFormKeyPathChange(e.target.value)}
-                      placeholder="如: ~/.ssh/id_rsa"
+                      placeholder={saved?.hasSavedKey ? "已保存，留空沿用原私钥" : "如 ~/.ssh/id_rsa"}
                       className="flex-1"
                     />
                     <Button onClick={onSelectKey} variant="secondary">
@@ -353,8 +366,15 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
                     type="password"
                     value={formPassphrase}
                     onChange={(e) => onFormPassphraseChange(e.target.value)}
-                    placeholder="如果私钥已加密"
+                    disabled={!!savedPassphrase && clearPassphrase}
+                    placeholder={savedPassphrase ? "已保存，留空沿用原口令" : "私钥已加密时填写"}
                   />
+                  {savedPassphrase && !formPassphrase && (
+                    <label className="mt-2 flex items-center gap-2 text-xs text-gray-500">
+                      <input type="checkbox" checked={clearPassphrase} onChange={(e) => onClearPassphraseChange(e.target.checked)} />
+                      清除已保存的口令
+                    </label>
+                  )}
                 </div>
               </div>
             )}
@@ -366,7 +386,8 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
                   type="password"
                   value={formPassword}
                   onChange={(e) => onFormPasswordChange(e.target.value)}
-                  placeholder="SSH 登录密码"
+                  placeholder={saved && canKeepPassword(saved, formSshHost, formSshPort, formSshUser)
+                    ? "已保存，留空沿用原密码" : "SSH 登录密码"}
                 />
               </div>
             )}
@@ -398,10 +419,7 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
               </div>
             )}
 
-            <p className="text-xs text-amber-500 dark:text-amber-400 mt-3">
-              ⚠ 私钥 passphrase、密码在本机明文存储（导出时不会带出）；
-              首次连接会展示主机密钥指纹，请核对后再信任
-            </p>
+            <TunnelAuthNotice alias={!showSshTarget} />
           </div>
 
           <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
@@ -433,7 +451,7 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
                 </span>
                 <span className="block text-xs text-gray-400 mt-0.5">
                   {formExposeLan
-                    ? "将监听 0.0.0.0 —— 同一网络下任何设备都能通过这条隧道访问远端服务"
+                    ? "将监听所有 IPv4 网卡（0.0.0.0），其他设备可能访问远端服务。请检查防火墙规则。"
                     : "当前只监听 127.0.0.1，仅本机可用（推荐）"}
                 </span>
               </span>
@@ -442,10 +460,10 @@ export function TunnelFormDialog(props: TunnelFormDialogProps) {
         </div>
 
         <div className="flex justify-end gap-3 mt-6">
-          <Button onClick={onCancel} variant="secondary">
+          <Button onClick={onCancel} disabled={submitting} variant="secondary">
             取消
           </Button>
-          <Button onClick={onSubmit} variant="primary">
+          <Button onClick={onSubmit} disabled={submitting} variant="primary">
             {isEditing ? "保存" : "创建"}
           </Button>
         </div>

@@ -21,7 +21,7 @@ export function DeleteConfirmDialog({ confirm, onCancel, onConfirm }: DeleteConf
         <p className="text-gray-600 dark:text-gray-400 mb-6">
           确定要删除 SSH 隧道{" "}
           <span className="font-medium text-gray-900 dark:text-white">"{confirm.name}"</span> 吗？
-          此操作无法撤销。
+          若正在连接或运行，会先停止。此操作无法撤销。
         </p>
         <div className="flex justify-end gap-3">
           <Button onClick={onCancel} variant="secondary">

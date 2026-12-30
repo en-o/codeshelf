@@ -2,6 +2,7 @@ import { FileDown, FileUp, Network, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui";
 import { LoadingSpinner } from "@/components/common";
 import { ToolPanelHeader } from "./ToolPanelHeader";
+import { TunnelLoadError } from "./shared/TunnelMessages";
 import { DeleteConfirmDialog } from "./ssh-tunnel/DeleteConfirmDialog";
 import { ExportDialog } from "./ssh-tunnel/ExportDialog";
 import { TestResultDialog } from "./ssh-tunnel/TestResultDialog";
@@ -15,6 +16,7 @@ interface SshTunnelProps {
 
 export function SshTunnel({ onBack }: SshTunnelProps) {
   const tunnel = useSshTunnel();
+  const unavailable = tunnel.loading || !!tunnel.loadError;
 
   return (
     <div className="flex flex-col min-h-full">
@@ -24,11 +26,11 @@ export function SshTunnel({ onBack }: SshTunnelProps) {
         onBack={onBack}
         actions={
           <div className="flex items-center gap-2">
-            <Button onClick={tunnel.handleImport} variant="secondary" size="sm">
+            <Button onClick={tunnel.handleImport} disabled={unavailable} variant="secondary" size="sm">
               <FileUp size={16} className="mr-2" />
               导入
             </Button>
-            <Button onClick={tunnel.openExportDialog} variant="secondary" size="sm">
+            <Button onClick={tunnel.openExportDialog} disabled={unavailable} variant="secondary" size="sm">
               <FileDown size={16} className="mr-2" />
               导出
             </Button>
@@ -36,7 +38,7 @@ export function SshTunnel({ onBack }: SshTunnelProps) {
               <RefreshCw size={16} className={tunnel.loading ? "animate-spin mr-2" : "mr-2"} />
               刷新
             </Button>
-            <Button onClick={tunnel.openCreateDialog} variant="primary" size="sm">
+            <Button onClick={tunnel.openCreateDialog} disabled={unavailable} variant="primary" size="sm">
               <Plus size={16} className="mr-2" />
               新建隧道
             </Button>
@@ -46,7 +48,9 @@ export function SshTunnel({ onBack }: SshTunnelProps) {
 
       <div className="flex-1 p-6">
         <div className="max-w-4xl mx-auto space-y-4">
-          {tunnel.loading && tunnel.tunnels.length === 0 ? (
+          {tunnel.loadError ? (
+            <TunnelLoadError error={tunnel.loadError} retry={tunnel.loadAll} />
+          ) : tunnel.loading && tunnel.tunnels.length === 0 ? (
             <LoadingSpinner size={32} label="加载中..." className="py-20" />
           ) : tunnel.tunnels.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 text-gray-400">
