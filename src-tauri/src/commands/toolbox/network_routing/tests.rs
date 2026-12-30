@@ -131,6 +131,7 @@ impl Fixture {
             opened,
             port,
             config: RoutingConfig {
+                auto_pac: false,
                 server: Some(RoutingServer {
                     ssh_host: "127.0.0.1".into(),
                     ssh_port,
@@ -170,7 +171,7 @@ impl Fixture {
         let ready = rt.start(&self.config, Some(SECRET.into())).unwrap();
         let handle = self.accept().await;
         ready.await.unwrap().unwrap();
-        assert_eq!(rt.status().status, "running");
+        assert_eq!(rt.status().await.status, "running");
         handle
     }
 
@@ -274,14 +275,14 @@ async fn socks_only_opens_allowed_domains_on_443_and_waits_for_ssh_confirmation(
             ("media.site.test".into(), 443)
         );
         ping(&mut video).await;
-        let status = rt.status();
+        let status = rt.status().await;
         assert_eq!(
             (status.connections, status.bytes_out, status.bytes_in),
             (1, 4, 2)
         );
         rt.stop().await.unwrap();
         assert_eq!(video.read(&mut [0]).await.unwrap(), 0);
-        let status = rt.status();
+        let status = rt.status().await;
         assert_eq!(
             (status.connections, status.bytes_out, status.bytes_in),
             (0, 0, 0)
@@ -299,7 +300,7 @@ async fn rules_are_current_after_both_login_and_delayed_channel_confirmation() {
         let mut rt = Runtime::default();
         let ready = rt.start(&mock.config, Some(SECRET.into())).unwrap();
         let (socket, _) = mock.listener.accept().await.unwrap();
-        rt.update_sites(&[site("pending.test", false)]);
+        rt.update_sites(&[site("pending.test", false)]).await;
         let session = server::run_stream(mock.ssh.clone(), socket, mock.stub.clone())
             .await
             .unwrap();
@@ -314,10 +315,10 @@ async fn rules_are_current_after_both_login_and_delayed_channel_confirmation() {
             ("pending.test".into(), 443)
         );
         // SSH 已收到转发请求但尚未确认。删掉全部规则后，迟到的成功不能再放行。
-        rt.update_sites(&[]);
+        rt.update_sites(&[]).await;
         mock.stub.release.notify_one();
         assert_ne!(reply(&mut pending).await, 0);
-        assert_eq!(rt.status().connections, 0);
+        assert_eq!(rt.status().await.connections, 0);
         rt.stop().await.unwrap();
     })
     .await
@@ -335,9 +336,9 @@ async fn shared_rule_survives_edits_and_disconnect_reauthenticates_without_resto
         let mut exact = site("img.site.test", false);
         let mut sites = mock.config.sites.clone();
         sites.push(exact.clone());
-        rt.update_sites(&sites);
+        rt.update_sites(&sites).await;
         sites[0].enabled = false;
-        rt.update_sites(&sites);
+        rt.update_sites(&sites).await;
         assert_eq!(home.read(&mut [0]).await.unwrap(), 0);
         ping(&mut shared).await;
         ssh.disconnect(
@@ -349,7 +350,7 @@ async fn shared_rule_survives_edits_and_disconnect_reauthenticates_without_resto
         .unwrap();
         assert_eq!(shared.read(&mut [0]).await.unwrap(), 0);
         let (socket, _) = mock.listener.accept().await.unwrap();
-        assert_eq!(rt.status().status, "reconnecting");
+        assert_eq!(rt.status().await.status, "reconnecting");
         assert!(TcpListener::bind(("127.0.0.1", mock.port)).await.is_err());
         // 第一次重连在密码认证期间再次掉线，没有收到服务端的认证拒绝。
         // 应继续重试，第二次重连后仍按编辑后的规则转发。
@@ -369,7 +370,7 @@ async fn shared_rule_survives_edits_and_disconnect_reauthenticates_without_resto
             .unwrap();
         assert!(session.await.is_err());
         mock.accept().await;
-        while rt.status().status != "running" {
+        while rt.status().await.status != "running" {
             sleep(Duration::from_millis(10)).await;
         }
         assert_ne!(
@@ -379,7 +380,7 @@ async fn shared_rule_survives_edits_and_disconnect_reauthenticates_without_resto
         let mut image = mock.connect("img.site.test").await;
         ping(&mut image).await;
         exact.enabled = false;
-        rt.update_sites(&[exact]);
+        rt.update_sites(&[exact]).await;
         assert_eq!(image.read(&mut [0]).await.unwrap(), 0);
         assert_ne!(
             reply(&mut mock.request(&domain("img.site.test", 443)).await).await,
@@ -419,14 +420,19 @@ async fn untrusted_server_requires_confirmation_and_start_can_be_cancelled() {
         mock.accept().await;
         let error = ready.await.unwrap().unwrap_err().to_string();
         assert!(error.contains("认证") && !error.contains("invalid-secret"));
-        assert!(!rt.status().last_error.unwrap().contains("invalid-secret"));
+        assert!(!rt
+            .status()
+            .await
+            .last_error
+            .unwrap()
+            .contains("invalid-secret"));
         let ready = rt.start(&mock.config, Some(SECRET.into())).unwrap();
         let (mut stalled, _) = mock.listener.accept().await.unwrap();
         assert!(rt.start(&mock.config, Some(SECRET.into())).is_err());
         rt.stop().await.unwrap();
         assert!(ready.await.unwrap().is_err());
         stalled.read_to_end(&mut Vec::new()).await.unwrap();
-        assert_eq!(rt.status().status, "stopped");
+        assert_eq!(rt.status().await.status, "stopped");
         mock.start(&mut rt).await;
         rt.stop().await.unwrap();
     })
@@ -504,7 +510,7 @@ async fn conflict_rule_changes_and_stop_preserve_both_other_sessions_and_files()
         mock.start(&mut rt).await;
         let mut browser = mock.connect("site.test").await;
         ping(&mut browser).await;
-        rt.update_sites(&[site("login.test", false)]);
+        rt.update_sites(&[site("login.test", false)]).await;
         assert_eq!(browser.read(&mut [0]).await.unwrap(), 0);
         ping(&mut mock.connect("login.test").await).await;
         rt.stop().await.unwrap();
@@ -586,6 +592,10 @@ async fn command_config_preview_and_pac_route_mock_site_requests_consistently() 
     .await
     .unwrap();
     assert_eq!(routing_status().await.unwrap().status, "stopped");
+    assert!(routing_get_config().await.unwrap().auto_pac);
+    routing_set_auto_pac(false).await.unwrap();
+    assert!(!routing_get_config().await.unwrap().auto_pac);
+    routing_set_auto_pac(true).await.unwrap();
     let mut mock = Fixture::trusted().await;
     let server = mock.config.server.clone().unwrap();
     routing_save_server(server.clone()).await.unwrap();
@@ -632,6 +642,12 @@ async fn command_config_preview_and_pac_route_mock_site_requests_consistently() 
     let (result, _ssh) = tokio::join!(routing_start(Some(SECRET.into())), mock.accept());
     result.unwrap();
     assert!(routing_save_server(server).await.is_err());
+    assert!(routing_set_auto_pac(false).await.is_err());
+    assert!(routing_restore_proxy().await.is_err());
+    let first_url = routing_status().await.unwrap().pac_url.unwrap();
+    assert!(super::pac::is_local_url(&first_url));
+    assert!(system_proxy::pending().unwrap());
+    assert_eq!(fetch_local_pac(&first_url).await, pac);
     let direct = listen().await;
     let mut proxied = Vec::new();
     let mut bypassed = Vec::new();
@@ -679,12 +695,21 @@ async fn command_config_preview_and_pac_route_mock_site_requests_consistently() 
     shop.enabled = false;
     assert!(routing_save_site(shop.clone()).await.is_err());
     assert_eq!(routing_pac().await.unwrap(), pac);
+    assert_eq!(routing_status().await.unwrap().pac_url.unwrap(), first_url);
     ping(&mut mock.connect("shop.test").await).await;
     sqlx::query("DROP TRIGGER fail_edit")
         .execute(db)
         .await
         .unwrap();
     routing_save_site(shop).await.unwrap();
+    let second = routing_status().await.unwrap();
+    assert!(second.pac_warning.is_none());
+    let new_url = second.pac_url.unwrap();
+    assert_ne!(new_url, first_url);
+    assert_eq!(
+        fetch_local_pac(&new_url).await,
+        routing_pac().await.unwrap()
+    );
     assert_ne!(
         reply(&mut mock.request(&domain("shop.test", 443)).await).await,
         0
@@ -702,7 +727,10 @@ async fn command_config_preview_and_pac_route_mock_site_requests_consistently() 
         0
     );
     routing_stop().await.unwrap();
+    assert!(!system_proxy::pending().unwrap());
     assert_eq!(routing_status().await.unwrap().status, "stopped");
+    let port = url::Url::parse(&new_url).unwrap().port().unwrap();
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
 }
 
 #[tokio::test]
@@ -757,4 +785,107 @@ async fn reverse_callbacks_cannot_share_the_local_socks_listener() {
     .await
     .unwrap();
     reset().await;
+}
+
+async fn fetch_local_pac(url: &str) -> String {
+    assert!(super::pac::is_local_url(url));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let response = client.get(url).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert!(response.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("application/x-ns-proxy-autoconfig"));
+    response.text().await.unwrap()
+}
+
+#[tokio::test]
+async fn manual_address_is_loopback_only_and_serves_live_rules_without_proxy_changes() {
+    let _guard = tunnel_store::tests::COMMANDS.lock().await;
+    let mock = Fixture::trusted().await;
+    let mut rt = Runtime::default();
+    mock.start(&mut rt).await;
+    let url = rt.status().await.pac_url.unwrap();
+    assert!(super::pac::is_local_url(&url));
+    let first = fetch_local_pac(&url).await;
+    assert!(first.contains("site.test"));
+    assert!(!first.contains(SECRET));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    assert_eq!(
+        client
+            .get(&url)
+            .header("Host", "elsewhere.test")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let origin = url::Url::parse(&url)
+        .unwrap()
+        .origin()
+        .ascii_serialization();
+    assert_eq!(
+        client
+            .get(format!("{origin}/codeshelf.pac"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(client.post(&url).send().await.unwrap().status(), 405);
+    rt.update_sites(&[site("revised.test", false)]).await;
+    assert_eq!(rt.status().await.pac_url.unwrap(), url);
+    let next = fetch_local_pac(&url).await;
+    assert!(!next.contains("site.test"));
+    assert!(next.contains("revised.test"));
+    assert!(!super::system_proxy::pending().unwrap());
+    rt.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn auto_pac_only_after_ssh_and_stays_live_during_reconnect() {
+    let _guard = tunnel_store::tests::COMMANDS.lock().await;
+    tunnel_store::config().unwrap().ensure_dirs().unwrap();
+    timeout(LIMIT, async {
+        let mut mock = Fixture::trusted().await;
+        mock.config.auto_pac = true;
+        let mut rt = Runtime::default();
+        let failed = rt.start(&mock.config, Some("wrong".into())).unwrap();
+        mock.accept().await;
+        assert!(failed.await.unwrap().is_err());
+        assert!(!super::system_proxy::pending().unwrap());
+        let ready = rt.start(&mock.config, Some(SECRET.into())).unwrap();
+        assert!(!super::system_proxy::pending().unwrap());
+        let ssh = mock.accept().await;
+        ready.await.unwrap().unwrap();
+        let url = rt.status().await.pac_url.unwrap();
+        ssh.disconnect(
+            russh::Disconnect::ByApplication,
+            "outage".into(),
+            "en".into(),
+        )
+        .await
+        .unwrap();
+        while rt.status().await.status != "reconnecting" {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert!(super::system_proxy::pending().unwrap());
+        let body = fetch_local_pac(&url).await;
+        assert!(evaluate_pac(&body, &["https://site.test"])[0].starts_with("SOCKS5 "));
+        rt.stop().await.unwrap();
+        assert!(!super::system_proxy::pending().unwrap());
+    })
+    .await
+    .unwrap();
 }

@@ -1,6 +1,25 @@
+use super::super::tunnel_store::config;
 use super::{RoutingAuth, RoutingConfig, RoutingDomain, RoutingServer, RoutingSite};
 use crate::error::{AppError, AppResult};
+use crate::storage;
 use sqlx::SqlitePool;
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Preference {
+    manual_pac: bool,
+}
+
+pub(super) fn save_auto_pac(enabled: bool) -> AppResult<()> {
+    let cfg = config()?;
+    cfg.ensure_dirs()?;
+    storage::save_json_atomic(
+        &cfg.data_dir.join("routing-preference.json"),
+        &Preference {
+            manual_pac: !enabled,
+        },
+        "网络分流偏好",
+    )
+}
 
 pub(super) async fn load(db: &SqlitePool) -> AppResult<RoutingConfig> {
     let mut tx = db.begin().await?;
@@ -67,7 +86,15 @@ pub(super) async fn load(db: &SqlitePool) -> AppResult<RoutingConfig> {
             });
         }
     }
-    Ok(RoutingConfig { server, sites })
+    let pref: Preference = storage::load_json_checked(
+        &config()?.data_dir.join("routing-preference.json"),
+        "网络分流偏好",
+    )?;
+    Ok(RoutingConfig {
+        server,
+        sites,
+        auto_pac: !pref.manual_pac,
+    })
 }
 
 pub(super) async fn save_server(db: &SqlitePool, server: &RoutingServer) -> AppResult<()> {

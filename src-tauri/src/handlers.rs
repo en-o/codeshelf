@@ -173,6 +173,8 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         toolbox::reverse_tunnel::reorder_reverse_tunnels,
         // Toolbox - 网络分流
         toolbox::network_routing::routing_get_config,
+        toolbox::network_routing::routing_set_auto_pac,
+        toolbox::network_routing::routing_restore_proxy,
         toolbox::network_routing::routing_save_server,
         toolbox::network_routing::routing_save_site,
         toolbox::network_routing::routing_delete_site,

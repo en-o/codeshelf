@@ -1,6 +1,6 @@
 use super::super::{ssh_auth, ssh_tunnel::SshClient, tunnel_io, SshAuthMethod};
 use super::{
-    rules, socks, RoutingConfig, RoutingDomain, RoutingServer, RoutingSite, RoutingStatus,
+    pac, rules, socks, RoutingConfig, RoutingDomain, RoutingServer, RoutingSite, RoutingStatus,
 };
 use crate::error::{AppError, AppResult};
 use russh::client;
@@ -32,6 +32,8 @@ pub(super) struct Session {
     stop: CancellationToken,
     phase: watch::Sender<(&'static str, Option<String>)>,
     pub rules: watch::Sender<Vec<RoutingDomain>>,
+    auto_pac: bool,
+    pac: tokio::sync::Mutex<Option<pac::Server>>,
     pub connections: AtomicU32,
     pub bytes_in: AtomicU64,
     pub bytes_out: AtomicU64,
@@ -57,10 +59,13 @@ impl Runtime {
             .is_some_and(|w| w.session.phase.borrow().0 != "error")
     }
 
-    pub fn status(&self) -> RoutingStatus {
+    pub async fn status(&self) -> RoutingStatus {
         let Some(worker) = &self.worker else {
             return RoutingStatus {
                 status: "stopped".into(),
+                pac_url: None,
+                pac_warning: None,
+                restore_pending: false,
                 connections: 0,
                 bytes_in: 0,
                 bytes_out: 0,
@@ -68,9 +73,13 @@ impl Runtime {
             };
         };
         let session = &worker.session;
+        let pac = session.pac.lock().await;
         let (status, last_error) = session.phase.borrow().clone();
         RoutingStatus {
             status: status.into(),
+            pac_url: pac.as_ref().map(|p| p.url.clone()),
+            pac_warning: pac.as_ref().and_then(|p| p.warning.clone()),
+            restore_pending: false,
             connections: session.connections.load(Relaxed),
             bytes_in: session.bytes_in.load(Relaxed),
             bytes_out: session.bytes_out.load(Relaxed),
@@ -78,9 +87,17 @@ impl Runtime {
         }
     }
 
-    pub fn update_sites(&self, sites: &[RoutingSite]) {
+    pub async fn update_sites(&self, sites: &[RoutingSite]) {
         if let Some(worker) = &self.worker {
-            worker.session.rules.send_replace(rules::enabled(sites));
+            let mut pac = worker.session.pac.lock().await;
+            let rules = rules::enabled(sites);
+            if *worker.session.rules.borrow() == rules {
+                return;
+            }
+            worker.session.rules.send_replace(rules);
+            if let Some(pac) = pac.as_mut() {
+                pac.refresh().await;
+            }
         }
     }
 
@@ -103,6 +120,8 @@ impl Runtime {
             stop: CancellationToken::new(),
             phase: watch::channel(("starting", None)).0,
             rules: watch::channel(rules).0,
+            auto_pac: config.auto_pac,
+            pac: Default::default(),
             connections: AtomicU32::new(0),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
@@ -153,6 +172,21 @@ async fn run(
         ))
     })?;
     local_port.store(server.local_port, Relaxed);
+    let result = connect_and_serve(&listener, server, auth, session, ready).await;
+    // 系统撤销本机 PAC 之前继续持有 SOCKS 端口，避免其他进程复用。
+    if let Some(pac) = session.pac.lock().await.take() {
+        pac.close().await?;
+    }
+    result
+}
+
+async fn connect_and_serve(
+    listener: &TcpListener,
+    server: RoutingServer,
+    auth: SshAuthMethod,
+    session: &Arc<Session>,
+    ready: &mut Option<oneshot::Sender<AppResult<()>>>,
+) -> AppResult<()> {
     let endpoint = Default::default();
     let mut backoff = 1;
     loop {
@@ -176,12 +210,26 @@ async fn run(
         };
         let error = match connected {
             Ok((handle, _socket)) => {
+                if ready.is_some() {
+                    let mut pac = session.pac.lock().await;
+                    *pac = Some(
+                        pac::Server::start(
+                            session.rules.subscribe(),
+                            server.local_port,
+                            session.auto_pac,
+                        )
+                        .await?,
+                    );
+                    if session.stop.is_cancelled() {
+                        return Ok(());
+                    }
+                }
                 session.phase.send_replace(("running", None));
                 if let Some(tx) = ready.take() {
                     let _ = tx.send(Ok(()));
                 }
                 let since = Instant::now();
-                let result = serve(&listener, handle, session).await;
+                let result = serve(listener, handle, session).await;
                 if session.stop.is_cancelled() {
                     return result;
                 }

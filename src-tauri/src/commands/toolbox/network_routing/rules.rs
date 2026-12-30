@@ -105,7 +105,11 @@ pub(super) fn preview(sites: &[RoutingSite], input: &str) -> AppResult<RoutingPr
 
 // 只嵌入启用域名、匹配方式和回环地址。命中时不返回 DIRECT 备选，也不在本机解析域名。
 pub(super) fn pac(sites: &[RoutingSite], port: u16) -> AppResult<String> {
-    let domains = serde_json::to_string(&enabled(sites))?;
+    pac_domains(&enabled(sites), port)
+}
+
+pub(super) fn pac_domains(rules: &[RoutingDomain], port: u16) -> AppResult<String> {
+    let domains = serde_json::to_string(rules)?;
     Ok(format!(
         r#"function FindProxyForURL(url, host) {{
   if (!/^https:\/\/[^/:?#]+(:443)?([/?#]|$)/i.test(url)) return "DIRECT";

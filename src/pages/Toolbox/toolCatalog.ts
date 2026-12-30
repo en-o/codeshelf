@@ -132,7 +132,7 @@ export const TOOL_CATALOG: ToolCatalogItem[] = [
   {
     id: "networkRouting",
     name: "网络分流",
-    description: "通过自有服务器访问指定网站，自定义域名分流规则，保留原网址和本地网络环境。",
+    description: "通过自有 SSH 服务器访问指定网站，支持自动配置系统 PAC 或手动应用浏览器规则。",
     keywords: "network routing proxy ssh socks5 pac 浏览器 代理 网站 域名 直连",
     icon: Route,
     color: "bg-violet-500",

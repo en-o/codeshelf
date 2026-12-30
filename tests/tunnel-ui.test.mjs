@@ -38,8 +38,14 @@ const stubs = {
     export const showToast = (...args) => mock.toast(...args);
   `,
   "@tauri-apps/plugin-dialog": 'export const open = async () => "mock.json"; export const save = async () => "mock.pac";',
-  "@tauri-apps/plugin-fs": 'import {mock} from "mock"; export const readTextFile = async () => mock.file; export const writeTextFile = (...args) => mock.write(...args);',
-  "@tauri-apps/api/path": "export const homeDir = () => {}; export const join = () => {};",
+  "@/utils/appProfile": "export const isDevApp = false;",
+  "@tauri-apps/plugin-updater": 'import {mock} from "mock"; export const check = () => mock.update;',
+  "@tauri-apps/plugin-process": 'import {mock} from "mock"; export const relaunch = () => mock.relaunch();',
+  "@tauri-apps/plugin-shell": "export const open = () => {};",
+  "@tauri-apps/api/core": "export const invoke = () => {};",
+  "@tauri-apps/api/app": 'export const getVersion = () => "0.0.1";',
+  "@tauri-apps/plugin-fs": 'import {mock} from "mock"; export const exists = () => false; export const readTextFile = async () => mock.file; export const writeTextFile = (...args) => mock.write(...args);',
+  "@tauri-apps/api/path": "export const resolveResource = () => {}; export const homeDir = () => {}; export const join = () => {};",
   "@/services/toolbox": `
     import {mock} from "mock";
     export const importReverseTunnels = rows => mock.save("reverse", rows);
@@ -50,6 +56,7 @@ const built = await build({
   stdin: {
     contents: `
       export {mock} from "mock";
+      export {downloadUpdate, installUpdate, downloadAndInstallUpdate} from "@/services/updater";
       export * from "@/services/ssh/tunnelConfig";
       export * from "@/services/ssh/hostKeyTrust";
       export * from "@/pages/Toolbox/shared/importTunnelConfig";
@@ -63,6 +70,7 @@ const built = await build({
       export * from "@/pages/Toolbox/NetworkRouting/ServerDialog";
       export * from "@/pages/Toolbox/NetworkRouting/SiteDialog";
       export * from "@/pages/Toolbox/NetworkRouting/BrowserRules";
+      export * from "@/pages/Toolbox/NetworkRouting/PacSettings";
     `,
     resolveDir: process.cwd(),
   },
@@ -410,4 +418,65 @@ test("分流只导出后端生成的 PAC，写入失败保留错误原因", asyn
   mock.write = () => { throw "磁盘空间不足"; };
   await download();
   assert.deepEqual(notices.at(-1), ["error", "导出失败", "磁盘空间不足"]);
+});
+
+test("系统 PAC 开关、恢复提示与手动配置引导按实际状态显示", () => {
+  const props = {auto: true, active: false, disabled: false, status: {pacUrl: null, restorePending: false}};
+  const initial = render(ui.PacSettings, props);
+  assert.match(initial, /role="switch" aria-checked="true"/);
+  assert.match(initial, /遇到已有代理会中止启动/);
+  assert.match(initial, /异常退出时由守护进程尝试恢复/);
+  assert.doesNotMatch(initial, /已写入系统|如何手动应用|复制地址/);
+  const selected = [];
+  const toggle = ui.PacSettings({...props, onChange: enabled => selected.push(enabled)}).props.children[0].props.children[1];
+  toggle.props.onClick();
+  assert.deepEqual(selected, [false]);
+  const running = {...props, active:true, status:{pacUrl:"http://127.0.0.1:1234/token/codeshelf.pac?v=0"}};
+  assert.match(render(ui.PacSettings, running), /已写入系统/);
+  assert.doesNotMatch(render(ui.PacSettings, running), /token|复制地址/);
+  const manual = render(ui.PacSettings, {...running, auto:false});
+  assert.match(manual, /aria-checked="false".+disabled/);
+  assert.match(manual, /守护进程不会清理手动配置/);
+  for (const text of ["如何手动应用 PAC", "复制地址", running.status.pacUrl, "Firefox", "Chrome", "重新载入 PAC", "停用 PAC"]) {
+    assert.ok(manual.includes(text), text);
+  }
+  const stale = render(ui.PacSettings, {...running, status:{...running.status, pacWarning:"未同步"}});
+  assert.match(stale, /未同步/);
+  assert.doesNotMatch(stale, /已写入系统/);
+  const pending = render(ui.PacSettings, {...props, status:{restorePending:true}});
+  assert.match(pending, /恢复系统代理/);
+  assert.match(pending, /仅撤销 CodeShelf 写入的地址/);
+});
+
+test("手动 PAC 停止提示用户恢复原配置，自动模式不会提示手动操作", async () => {
+  mock.state = [];
+  mock.effects = [];
+  const notices = [];
+  mock.toast = (...args) => notices.push(args);
+  mock.stop = () => ({status:"ok", data:null});
+  mock.status = () => ({status:"ok", data:{status:"stopped"}});
+  const control = ui.useRouting();
+  await control.stop(false);
+  assert.match(notices.at(-1)[2], /手动应用 PAC/);
+  await control.stop(true);
+  assert.equal(notices.at(-1)[2], undefined);
+});
+
+test("安装更新前先恢复代理，恢复失败不会安装或退出，重试无需重新下载", async () => {
+  const calls = [];
+  mock.update = {
+    version: "0.0.2",
+    download: async () => { calls.push("download"); },
+    install: async () => { calls.push("install"); },
+  };
+  mock.relaunch = () => { calls.push("relaunch"); };
+  mock.stop = () => ({status: "error", error: "恢复代理失败"});
+  await assert.rejects(ui.downloadAndInstallUpdate(), /恢复代理失败/);
+  assert.deepEqual(calls, ["download"]);
+  mock.stop = () => { calls.push("restore"); return {status: "ok", data: null}; };
+  await ui.installUpdate();
+  assert.deepEqual(calls, ["download", "restore", "install", "relaunch"]);
+  calls.length = 0;
+  await ui.downloadAndInstallUpdate();
+  assert.deepEqual(calls, ["download", "restore", "install", "relaunch"]);
 });

@@ -5,6 +5,7 @@ import { exists } from "@tauri-apps/plugin-fs";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openUrl } from "@tauri-apps/plugin-shell";
+import { commands } from "@/bindings";
 import { isDevApp } from "@/utils/appProfile";
 
 export interface UpdateInfo {
@@ -46,7 +47,7 @@ export async function getReleaseChannel(): Promise<ReleaseChannel> {
  * `src-tauri/tauri.preview.conf.json`），这里是第二道：万一清单配错 / 端点被顶掉，
  * 也不会把预览版推给正式版用户，反之亦然。
  *
- * 检查 / 下载 / 下载并安装三条路径都各自调过 `check()`，守卫放在这一层，
+ * 检查和下载共用 `check()`，守卫放在这一层，
  * 就不用在每个入口各加一处、也不会漏掉以后新增的路径。
  */
 async function checkUpstream(): Promise<Update | null> {
@@ -220,7 +221,11 @@ async function doInstallUpdate(): Promise<void> {
   if (!downloadedUpdate) {
     throw new Error("No update downloaded");
   }
-  await downloadedUpdate.install();
+  // Windows 安装器会直接退出当前进程，无法依赖 RunEvent::Exit 清理系统代理。
+  const update = downloadedUpdate;
+  const stopped = await commands.routingStop();
+  if (stopped.status === "error") throw new Error(stopped.error);
+  await update.install();
   downloadedUpdate = null;
   await relaunch();
 }
@@ -229,49 +234,9 @@ async function doInstallUpdate(): Promise<void> {
 export async function downloadAndInstallUpdate(
   onProgress?: (progress: number, total: number) => void
 ): Promise<void> {
-  // 与 downloadUpdate 共用同一把锁：两个入口打的是同一个更新
-  if (inFlightDownload) return inFlightDownload;
-  inFlightDownload = doDownloadAndInstall(onProgress).finally(() => {
-    inFlightDownload = null;
-  });
-  return inFlightDownload;
-}
-
-async function doDownloadAndInstall(
-  onProgress?: (progress: number, total: number) => void
-): Promise<void> {
-  let update = cachedUpdate;
-  if (!update) {
-    update = await checkUpstream();
-    if (!update) {
-      throw new Error("No update available");
-    }
-    cachedUpdate = update;
-  }
-
-  let downloaded = 0;
-  let contentLength = 0;
-
-  await update.downloadAndInstall((event) => {
-    switch (event.event) {
-      case "Started":
-        contentLength = event.data.contentLength || 0;
-        console.log(`Started downloading ${contentLength} bytes`);
-        break;
-      case "Progress":
-        downloaded += event.data.chunkLength;
-        if (onProgress && contentLength > 0) {
-          onProgress(downloaded, contentLength);
-        }
-        console.log(`Downloaded ${downloaded} of ${contentLength}`);
-        break;
-      case "Finished":
-        console.log("Download finished");
-        break;
-    }
-  });
-  downloadedUpdate = null;
-  await relaunch();
+  // 两个入口共用下载锁和安装前的系统代理恢复流程。
+  await downloadUpdate(onProgress);
+  await installUpdate();
 }
 
 // ========== 架构检测（处理 Intel 二进制装在 Apple Silicon 上的更新错配） ==========

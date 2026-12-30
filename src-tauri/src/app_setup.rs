@@ -14,6 +14,8 @@ use crate::{commands, keyboard_hook, mcp_gateway, storage};
 
 pub fn run_setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     apply_macos_window_style(app);
+    // 先核对本实例的残留 PAC，避免恢复数据库时替换掉恢复记录。
+    commands::toolbox::network_routing::recover_proxy_on_startup();
     init_storage_and_db();
     init_logging(app.handle())?;
     init_tray(app)?;

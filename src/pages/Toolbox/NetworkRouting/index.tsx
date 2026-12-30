@@ -12,6 +12,7 @@ import { errMsg } from "@/utils/errMsg";
 import { formatBytes } from "@/utils/format";
 import { ToolPanelHeader } from "../ToolPanelHeader";
 import { PacDialog, PreviewDialog } from "./BrowserRules";
+import { PacSettings } from "./PacSettings";
 import { ServerDialog, serverLabel, StartDialog } from "./ServerDialog";
 import { SiteDialog } from "./SiteDialog";
 import { unwrap, useRouting } from "./useRouting";
@@ -23,7 +24,7 @@ const statusLabels: Record<string, string> = {
   starting: "SSH 连接中",
   running: "SSH 已连接",
   reconnecting: "SSH 重连中",
-  error: "上次 SSH 连接失败",
+  error: "分流异常",
 };
 
 function Stats({ status }: { status: RoutingStatus }) {
@@ -55,7 +56,7 @@ export function NetworkRouting({ onBack }: { onBack: () => void }) {
   const server = config?.server ?? null;
   const enabled = config?.sites.filter((site) => site.enabled).length;
   const busy = saving || generating;
-  const startHint = !server ? "请先设置出口服务器" : !enabled ? "请先添加并启用网站" : "";
+  const startHint = status?.restorePending ? "请先恢复系统代理" : !server ? "请先设置出口服务器" : !enabled ? "请先添加并启用网站" : "";
 
   async function load() {
     setLoadError("");
@@ -85,13 +86,28 @@ export function NetworkRouting({ onBack }: { onBack: () => void }) {
       const saved = await unwrap(command);
       setConfig(saved);
       setPanel(null);
-      if (updatePac && saved.server) {
-        showToast("info", "请重新应用浏览器规则", "更新前，新增网站可能仍直连，移除的网站可能无法访问。", 5000);
+      if (updatePac && active && saved.autoPac) {
+        await refresh();
+      } else if (updatePac && saved.server && !saved.autoPac) {
+        showToast("info", "请重新载入 PAC", "已导出的脚本需重新导入，否则浏览器可能仍使用旧规则。", 5000);
       }
     } catch (e) {
       if (panel) setSaveError(errMsg(e, "保存失败"));
       else showToast("error", "保存失败", errMsg(e));
     } finally {
+      setSaving(false);
+    }
+  }
+
+  async function restoreProxy() {
+    setSaving(true);
+    try {
+      await unwrap(commands.routingRestoreProxy());
+      showToast("success", "已完成系统代理恢复检查");
+    } catch (e) {
+      showToast("error", "恢复系统代理失败", errMsg(e));
+    } finally {
+      await refresh();
       setSaving(false);
     }
   }
@@ -120,7 +136,7 @@ export function NetworkRouting({ onBack }: { onBack: () => void }) {
     <div className="flex flex-col h-full text-foreground">
       <ToolPanelHeader title="网络分流" icon={Route} onBack={onBack}
         actions={active ? (
-          <Button size="sm" variant="danger" disabled={stopping} onClick={stop}>
+          <Button size="sm" variant="danger" disabled={stopping} onClick={() => stop(config?.autoPac)}>
             <Square size={15} className="mr-2" />{stopping ? "停止中" : "停止分流"}
           </Button>
         ) : (
@@ -158,6 +174,11 @@ export function NetworkRouting({ onBack }: { onBack: () => void }) {
                 </div>
                 {status && !error && <Stats status={status} />}
               </section>
+
+              <PacSettings auto={config.autoPac} active={active} status={status}
+                disabled={busy || stopping || !status || !!error}
+                onChange={enabled => void save(commands.routingSetAutoPac(enabled), false)}
+                onRestore={restoreProxy} />
 
               <section className="rounded-xl border border-border bg-white dark:bg-gray-800 overflow-hidden">
                 <div className="flex items-center justify-between gap-3 px-5 py-4">
@@ -207,7 +228,7 @@ export function NetworkRouting({ onBack }: { onBack: () => void }) {
                 ))}
                 <div className="flex flex-wrap gap-3 items-center p-4 border-t border-border bg-background">
                   <p className="flex-1 min-w-52 text-xs leading-5 text-muted-foreground">
-                    浏览器需手动应用 PAC。网站规则或本机端口变化后，请重新应用浏览器规则。
+                    {config.autoPac ? "网站规则变化后自动更新系统 PAC。已有连接可能需要刷新页面。" : "网站规则或本机端口变化后，请重新载入 PAC 或重新导入脚本。"}
                   </p>
                   <Button size="sm" variant="secondary" disabled={busy} onClick={() => setPanel("preview")}>
                     <Search size={14} className="mr-1.5" />预览域名匹配
@@ -218,7 +239,7 @@ export function NetworkRouting({ onBack }: { onBack: () => void }) {
                 </div>
               </section>
               <p className="text-xs text-muted-foreground leading-5">
-                SSH 状态仅反映与出口服务器的连接。应用无法读取浏览器配置。停止分流后，请在浏览器停用 PAC 以恢复直连。
+                SSH 状态仅反映与出口服务器的连接。使用独立代理的应用可能不遵循系统 PAC。关闭窗口会保留后台分流，退出应用会停止分流。
               </p>
             </>
           )}

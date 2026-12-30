@@ -9,10 +9,14 @@ use std::sync::{
 };
 use tokio::sync::Mutex;
 
+mod pac;
 mod rules;
 mod runtime;
 mod socks;
 mod store;
+mod system_proxy;
+
+pub(crate) use system_proxy::run_proxy_guard;
 
 #[derive(Clone, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -84,7 +88,7 @@ impl RoutingServer {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingDomain {
     host: String,
@@ -100,7 +104,9 @@ pub struct RoutingSite {
 }
 
 #[derive(Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct RoutingConfig {
+    auto_pac: bool,
     server: Option<RoutingServer>,
     sites: Vec<RoutingSite>,
 }
@@ -114,6 +120,9 @@ pub struct RoutingPreview {
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingStatus {
+    pac_url: Option<String>,
+    pac_warning: Option<String>,
+    restore_pending: bool,
     status: String,
     connections: u32,
     bytes_in: u64,
@@ -136,6 +145,35 @@ pub(super) fn is_proxy_endpoint(peer: std::net::SocketAddr) -> bool {
 #[specta::specta]
 pub async fn routing_get_config() -> AppResult<RoutingConfig> {
     store::load(pool()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn routing_set_auto_pac(enabled: bool) -> AppResult<RoutingConfig> {
+    let router = ROUTER.lock().await;
+    if router.is_active() {
+        return Err("请先停止分流，再切换系统 PAC 配置方式".into());
+    }
+    let mut config = store::load(pool()).await?;
+    store::save_auto_pac(enabled)?;
+    config.auto_pac = enabled;
+    Ok(config)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn routing_restore_proxy() -> AppResult<()> {
+    let router = ROUTER.lock().await;
+    if router.is_active() {
+        return Err("请先停止分流".into());
+    }
+    system_proxy::restore().await
+}
+
+pub(crate) fn recover_proxy_on_startup() {
+    if let Err(e) = system_proxy::recover() {
+        log::error!("上次分流的系统代理未能恢复：{e}");
+    }
 }
 
 #[tauri::command]
@@ -170,7 +208,7 @@ pub async fn routing_save_site(mut site: RoutingSite) -> AppResult<RoutingConfig
         saved.clone_from(&site);
     }
     store::save_site(pool(), &site).await?;
-    router.update_sites(&config.sites);
+    router.update_sites(&config.sites).await;
     Ok(config)
 }
 
@@ -181,7 +219,7 @@ pub async fn routing_delete_site(id: String) -> AppResult<RoutingConfig> {
     let mut config = store::load(pool()).await?;
     store::delete_site(pool(), &id).await?;
     config.sites.retain(|s| s.id != id);
-    router.update_sites(&config.sites);
+    router.update_sites(&config.sites).await;
     Ok(config)
 }
 
@@ -204,6 +242,9 @@ pub async fn routing_pac() -> AppResult<String> {
 pub async fn routing_start(secret: Option<String>) -> AppResult<()> {
     let ready = {
         let mut router = ROUTER.lock().await;
+        if !router.is_active() && system_proxy::pending()? {
+            return Err("上次分流的系统代理尚未恢复，请先点击「恢复系统代理」".into());
+        }
         router.start(&store::load(pool()).await?, secret)?
     };
     ready
@@ -214,13 +255,22 @@ pub async fn routing_start(secret: Option<String>) -> AppResult<()> {
 #[tauri::command]
 #[specta::specta]
 pub async fn routing_stop() -> AppResult<()> {
-    ROUTER.lock().await.stop().await
+    let mut router = ROUTER.lock().await;
+    router.stop().await?;
+    // 恢复失败后再次退出或安装更新时，后台会话可能已经结束。
+    if system_proxy::pending()? {
+        system_proxy::restore().await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn routing_status() -> AppResult<RoutingStatus> {
-    Ok(ROUTER.lock().await.status())
+    let router = ROUTER.lock().await;
+    let mut status = router.status().await;
+    status.restore_pending = !router.is_active() && system_proxy::pending()?;
+    Ok(status)
 }
 
 #[cfg(test)]

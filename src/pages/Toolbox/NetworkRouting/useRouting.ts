@@ -47,7 +47,7 @@ export function useRouting() {
     attempt.current = token;
     const current = () => attempt.current === token;
     request.current++;
-    setStatus({ status: "starting", connections: 0, bytesIn: 0, bytesOut: 0, lastError: null });
+    setStatus({ pacUrl: null, pacWarning: null, restorePending: false, status: "starting", connections: 0, bytesIn: 0, bytesOut: 0, lastError: null });
     try {
       await startWithHostKeyTrust(() => unwrap(commands.routingStart(secret)), current);
     } catch (e) {
@@ -60,13 +60,13 @@ export function useRouting() {
     }
   }
 
-  async function stop() {
+  async function stop(autoPac = true) {
     attempt.current = null;
     request.current++;
     setStopping(true);
     try {
       await unwrap(commands.routingStop());
-      showToast("info", "分流已停止", "如需恢复直连，请在浏览器中停用 PAC。");
+      showToast("info", "分流已停止", autoPac ? undefined : "请在手动应用 PAC 的位置恢复原代理设置。");
     } catch (e) {
       showToast("error", "停止分流失败", errMsg(e));
     } finally {

@@ -98,7 +98,7 @@ export function PacDialog({ pac, onClose }: { pac: string; onClose: () => void }
         <Button onClick={copy}><Copy size={15} className="mr-2" />复制 PAC 脚本</Button>
       </>}>
       <div className="text-sm space-y-3 leading-relaxed">
-        <p>启动分流后，在允许更改代理的独立浏览器配置中应用 PAC。未命中的请求直接连接，不会沿用原代理。</p>
+        <p>自动配置系统 PAC 时无需导入。手动使用脚本时，请在独立浏览器配置中应用。未命中的请求直接连接，不会沿用原代理。</p>
         <ul className="space-y-1 list-disc pl-5 text-muted-foreground">
           <li>Chrome 可通过可信的代理扩展导入下方脚本。</li>
           <li>Firefox 可在「网络设置 → 自动代理配置 URL」中填写导出文件的 file:/// 地址并重新载入。</li>

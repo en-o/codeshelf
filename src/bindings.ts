@@ -1367,6 +1367,22 @@ async routingGetConfig() : Promise<Result<RoutingConfig, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async routingSetAutoPac(enabled: boolean) : Promise<Result<RoutingConfig, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_set_auto_pac", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async routingRestoreProxy() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("routing_restore_proxy") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async routingSaveServer(server: RoutingServer) : Promise<Result<RoutingConfig, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("routing_save_server", { server }) };
@@ -4135,12 +4151,12 @@ group?: string;
  */
 sortOrder?: number; createdAt: string }) & { hasSavedSecret: boolean; hasSavedKey: boolean }
 export type RoutingAuth = { type: "key"; keyPath: string } | { type: "password" } | { type: "sshConfig"; hostAlias: string }
-export type RoutingConfig = { server: RoutingServer | null; sites: RoutingSite[] }
+export type RoutingConfig = { autoPac: boolean; server: RoutingServer | null; sites: RoutingSite[] }
 export type RoutingDomain = { host: string; includeSubdomains: boolean }
 export type RoutingPreview = { host: string; sites: string[] }
 export type RoutingServer = { sshHost: string; sshPort: number; sshUser: string; auth: RoutingAuth; localPort: number }
 export type RoutingSite = { id: string; name: string; enabled: boolean; domains: RoutingDomain[] }
-export type RoutingStatus = { status: string; connections: number; bytesIn: number; bytesOut: number; lastError: string | null }
+export type RoutingStatus = { pacUrl: string | null; pacWarning: string | null; restorePending: boolean; status: string; connections: number; bytesIn: number; bytesOut: number; lastError: string | null }
 export type RunResumeDeepAgentRequest = { requestId: string; projectId: string; provider: AiProviderConfig; jobDirection: NodeJobDirection; jdKeywords: string[]; tone: NodeTone; promptConfig?: JsonValue | null; toolPermissionMode?: ToolPermissionMode | null }
 export type SaveCompactionInput = { sessionId: string; content: string; sourceMessageCount: number; tailKept: number; model: string | null }
 /**

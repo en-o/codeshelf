@@ -21,6 +21,10 @@ use tauri::RunEvent;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 守护子进程必须先于窗口、单实例插件、数据库和更新器启动。
+    if commands::toolbox::network_routing::run_proxy_guard() {
+        return;
+    }
     let mut context = tauri::generate_context!();
     if !profile::IS_DEV && context.config().identifier == profile::DEV_ID {
         eprintln!("开发版配置与正式构建不匹配，已停止启动。请使用 npm run tauri build -- --debug");
@@ -94,6 +98,11 @@ pub fn run() {
             }
 
             if let RunEvent::Exit = event {
+                if let Err(e) = tauri::async_runtime::block_on(
+                    commands::toolbox::network_routing::routing_stop(),
+                ) {
+                    log::error!("退出时停止网络分流失败：{e}");
+                }
                 keyboard_hook::stop_hook_from_manager(app);
                 // 杀掉仍在跑的 resume-agent node 子进程，防止孤儿进程继续调用 LLM
                 commands::resume_node_agent::kill_all_runs_on_exit();
