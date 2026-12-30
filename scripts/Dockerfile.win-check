@@ -1,4 +1,5 @@
-FROM rust:latest
+# 与 ci.yml 的 windows-cross 保持相同的 Cargo 输出目录布局。
+FROM rust:1.94.0
 RUN apt-get update && apt-get install -y mingw-w64 && rm -rf /var/lib/apt/lists/*
 RUN rustup target add x86_64-pc-windows-gnu
 WORKDIR /work/src-tauri

@@ -92,7 +92,7 @@ jobs:
     name: 最低工具链验证 (Rust 1.88)
     timeout-minutes: 45
     runs-on: ubuntu-22.04
-    # 其余 job 都用浮动的 `stable`，会随 runner 升级 —— 真实 MSRV 涨了也发现不了，
+    # 常规 Rust 检查用浮动的 `stable`，会随 runner 升级 —— 真实 MSRV 涨了也发现不了，
     # 直到按 BUILD.md 装了最低版本的用户来报「编译不过」。
     # 这里钉死到 Cargo.toml 声明的 rust-version，让声明与现实保持一致。
     steps:
@@ -132,7 +132,9 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: mingw-w64
-      - uses: dtolnay/rust-toolchain@stable
+      # tauri-build 2.5.5 按 build/<包名>-<哈希>/out 推导目标目录。
+      # 新版 Cargo 把包名和哈希分层，GNU 构建会误读 build/build。升级 tauri-build 后复查。
+      - uses: dtolnay/rust-toolchain@1.94.0
         with:
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
