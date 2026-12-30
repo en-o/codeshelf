@@ -56,7 +56,9 @@ export function NetworkRouting({ onBack }: { onBack: () => void }) {
   const server = config?.server ?? null;
   const enabled = config?.sites.filter((site) => site.enabled).length;
   const busy = saving || generating;
-  const startHint = status?.restorePending ? "请先恢复系统代理" : !server ? "请先设置出口服务器" : !enabled ? "请先添加并启用网站" : "";
+  const startHint = status?.restorePending
+    ? (status.restoreDamaged ? "请先手动核对系统代理" : "请先恢复系统代理")
+    : !server ? "请先设置出口服务器" : !enabled ? "请先添加并启用网站" : "";
 
   async function load() {
     setLoadError("");
@@ -100,12 +102,22 @@ export function NetworkRouting({ onBack }: { onBack: () => void }) {
   }
 
   async function restoreProxy() {
+    const damaged = status?.restoreDamaged;
+    if (damaged) {
+      const confirmed = await confirmDialog({
+        title: "已手动核对原网络服务的代理设置？",
+        description: "请确认已停用并移除本次分流留下的 PAC 地址，或该地址已不存在。请保留 VPN 和其他代理的配置。",
+        notice: "确认后仅归档损坏的恢复记录，不会修改系统代理。若尚未核对，请取消。",
+        variant: "warning", confirmLabel: "确认已核对", cancelLabel: "取消",
+      });
+      if (!confirmed) return;
+    }
     setSaving(true);
     try {
-      await unwrap(commands.routingRestoreProxy());
-      showToast("success", "已完成系统代理恢复检查");
+      await unwrap(damaged ? commands.routingConfirmProxyRestored() : commands.routingRestoreProxy());
+      showToast("success", damaged ? "已归档损坏的恢复记录" : "已完成系统代理恢复检查");
     } catch (e) {
-      showToast("error", "恢复系统代理失败", errMsg(e));
+      showToast("error", damaged ? "归档恢复记录失败" : "恢复系统代理失败", errMsg(e));
     } finally {
       await refresh();
       setSaving(false);
@@ -175,7 +187,7 @@ export function NetworkRouting({ onBack }: { onBack: () => void }) {
                 {status && !error && <Stats status={status} />}
               </section>
 
-              <PacSettings auto={config.autoPac} active={active} status={status}
+              <PacSettings auto={config.autoPac} active={active} status={error || stopping ? null : status}
                 disabled={busy || stopping || !status || !!error}
                 onChange={enabled => void save(commands.routingSetAutoPac(enabled), false)}
                 onRestore={restoreProxy} />
@@ -228,7 +240,7 @@ export function NetworkRouting({ onBack }: { onBack: () => void }) {
                 ))}
                 <div className="flex flex-wrap gap-3 items-center p-4 border-t border-border bg-background">
                   <p className="flex-1 min-w-52 text-xs leading-5 text-muted-foreground">
-                    {config.autoPac ? "网站规则变化后自动更新系统 PAC。已有连接可能需要刷新页面。" : "网站规则或本机端口变化后，请重新载入 PAC 或重新导入脚本。"}
+                    {config.autoPac ? "系统 PAC 更新后，已打开的页面可能需要刷新。" : "网站规则或本机端口变化后，请重新载入 PAC 或重新导入脚本。"}
                   </p>
                   <Button size="sm" variant="secondary" disabled={busy} onClick={() => setPanel("preview")}>
                     <Search size={14} className="mr-1.5" />预览域名匹配

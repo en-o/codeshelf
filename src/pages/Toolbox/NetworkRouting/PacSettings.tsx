@@ -5,7 +5,7 @@ import { errMsg } from "@/utils/errMsg";
 import { detectPlatform } from "@/utils/platform";
 
 const systemPath = {
-  macos: "系统设置 → 网络 → 当前网络 → 详细信息 → 代理 → 自动代理配置",
+  macos: "系统设置 → 网络 → 对应网络服务 → 详细信息 → 代理 → 自动代理配置",
   windows: "设置 → 网络和 Internet → 代理 → 使用设置脚本",
   linux: "GNOME 设置 → 网络 → 网络代理 → 自动",
 };
@@ -29,8 +29,8 @@ async function copyUrl(url: string) {
 }
 
 export function PacSettings({ auto, active, disabled, status, onChange, onRestore }: Props) {
-  const url = status?.pacUrl;
   const pending = status?.restorePending;
+  const url = active && !pending && !status?.pacWarning ? status?.pacUrl : null;
   const path = systemPath[detectPlatform()];
   return (
     <section className="rounded-xl border border-border bg-white dark:bg-gray-800 overflow-hidden">
@@ -38,7 +38,7 @@ export function PacSettings({ auto, active, disabled, status, onChange, onRestor
         <div className="flex-1">
           <h2 className="flex flex-wrap items-center gap-2 font-semibold">
             <Monitor size={16} />自动配置系统 PAC
-            {auto && url && !status?.pacWarning && (
+            {auto && url && (
               <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">已写入系统</span>
             )}
           </h2>
@@ -58,11 +58,20 @@ export function PacSettings({ auto, active, disabled, status, onChange, onRestor
       {pending && (
         <div role="alert" className="flex flex-wrap items-center gap-3 border-t border-border bg-amber-500/5 px-5 py-3">
           <div className="flex-1 min-w-52 text-xs leading-5">
-            <p className="font-medium text-amber-700 dark:text-amber-400">上次分流的系统代理尚未确认恢复，请重试。</p>
-            <p>仅撤销 CodeShelf 写入的地址。若仍失败，请在「{path}」核对设置。</p>
+            {status.restoreDamaged ? (
+              <>
+                <p className="font-medium text-amber-700 dark:text-amber-400">恢复记录损坏，无法自动恢复。请手动核对原网络服务的代理设置。</p>
+                <p>在「{path}」检查 PAC。仅停用并清空确认属于上次分流的地址（127.0.0.1，路径含 /codeshelf.pac）。请保留 VPN 和其他代理设置。无法确认时请勿改动。</p>
+              </>
+            ) : (
+              <>
+                <p className="font-medium text-amber-700 dark:text-amber-400">尚未确认系统代理已恢复。若此提示持续显示，请重试。</p>
+                <p>仅撤销 CodeShelf 写入的地址。若仍失败，请在「{path}」核对设置。</p>
+              </>
+            )}
           </div>
           <Button size="sm" variant="secondary" onClick={onRestore} disabled={disabled}>
-            <RotateCcw size={14} className="mr-1.5" />恢复系统代理
+            <RotateCcw size={14} className="mr-1.5" />{status.restoreDamaged ? "已手动核对" : "恢复系统代理"}
           </Button>
         </div>
       )}

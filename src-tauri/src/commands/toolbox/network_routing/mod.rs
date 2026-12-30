@@ -123,6 +123,7 @@ pub struct RoutingStatus {
     pac_url: Option<String>,
     pac_warning: Option<String>,
     restore_pending: bool,
+    restore_damaged: bool,
     status: String,
     connections: u32,
     bytes_in: u64,
@@ -168,6 +169,16 @@ pub async fn routing_restore_proxy() -> AppResult<()> {
         return Err("请先停止分流".into());
     }
     system_proxy::restore().await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn routing_confirm_proxy_restored() -> AppResult<()> {
+    let router = ROUTER.lock().await;
+    if router.is_active() {
+        return Err("请先停止分流".into());
+    }
+    system_proxy::confirm_manual_restore().await
 }
 
 pub(crate) fn recover_proxy_on_startup() {
@@ -269,7 +280,9 @@ pub async fn routing_stop() -> AppResult<()> {
 pub async fn routing_status() -> AppResult<RoutingStatus> {
     let router = ROUTER.lock().await;
     let mut status = router.status().await;
-    status.restore_pending = !router.is_active() && system_proxy::pending()?;
+    if !router.is_active() {
+        (status.restore_pending, status.restore_damaged) = system_proxy::recovery_status()?;
+    }
     Ok(status)
 }
 

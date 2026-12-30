@@ -3,6 +3,8 @@ import { Download, RefreshCw, CheckCircle, AlertCircle, Loader2, ExternalLink } 
 import {
   checkForUpdates,
   downloadAndInstallUpdate,
+  installUpdate,
+  UpdateRoutingError,
   getArchStatus,
   getReleaseChannel,
   openCorrectArchDownload,
@@ -26,7 +28,7 @@ export function UpdateSettings({ onClose, autoCheckNonce = 0 }: UpdateSettingsPr
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | UpdateRoutingError | null>(null);
   const [currentVersion, setCurrentVersion] = useState<string>("...");
   const [archMismatch, setArchMismatch] = useState<ArchStatus | null>(null);
   const [channel, setChannel] = useState<ReleaseChannel>("stable");
@@ -59,18 +61,22 @@ export function UpdateSettings({ onClose, autoCheckNonce = 0 }: UpdateSettingsPr
     }
   }
 
-  async function runSameArchDownload() {
+  async function runSameArchDownload(retry = false) {
     setDownloading(true);
-    setError(null);
+    if (!retry) setError(null);
     setProgress(0);
     try {
+      if (retry) {
+        await installUpdate(updateInfo?.version);
+        return;
+      }
       await downloadAndInstallUpdate((downloaded, total) => {
         if (total > 0) {
           setProgress(Math.min(100, Math.round((downloaded / total) * 100)));
         }
-      });
+      }, updateInfo?.version);
     } catch (err) {
-      setError(String(err));
+      setError(err instanceof UpdateRoutingError ? err : String(err));
       setDownloading(false);
     }
   }
@@ -174,8 +180,18 @@ export function UpdateSettings({ onClose, autoCheckNonce = 0 }: UpdateSettingsPr
         <div className="p-4 bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-800 rounded-lg">
           <div className="flex items-center gap-2 text-red-700 dark:text-red-300">
             <AlertCircle size={16} className="flex-shrink-0" />
-            <span className="text-sm break-all">{error}</span>
+            <span className="text-sm break-all">{error instanceof UpdateRoutingError ? error.message : error}</span>
           </div>
+          {error instanceof UpdateRoutingError && (
+            <button
+              type="button"
+              onClick={() => runSameArchDownload(true)}
+              disabled={checking || downloading}
+              className="mt-3 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {downloading ? "正在安装..." : "重试安装并重启"}
+            </button>
+          )}
         </div>
       )}
 

@@ -7,6 +7,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as openUrl } from "@tauri-apps/plugin-shell";
 import { commands } from "@/bindings";
 import { isDevApp } from "@/utils/appProfile";
+import { errMsg } from "@/utils/errMsg";
+
+// 仅安装前的分流清理失败可直接重试，不混淆下载、安装器或重启错误。
+export class UpdateRoutingError extends Error {
+  constructor(reason: unknown) {
+    super(`更新包已下载。${errMsg(reason, "无法确认系统代理已恢复。")} 请在「工具箱 → 网络分流」检查系统代理，再重试安装。`);
+  }
+}
 
 export interface UpdateInfo {
   available: boolean;
@@ -164,6 +172,7 @@ export async function downloadUpdate(
 ): Promise<void> {
   // 已有下载在跑就复用它，不再起第二个
   if (inFlightDownload) return inFlightDownload;
+  if (downloadedUpdate) return;
   inFlightDownload = doDownloadUpdate(onProgress).finally(() => {
     inFlightDownload = null;
   });
@@ -174,6 +183,7 @@ async function doDownloadUpdate(
   onProgress?: (progress: number, total: number) => void
 ): Promise<void> {
   if (!cachedUpdate) {
+    if (await checkIsPortable()) throw new Error("便携版不支持应用更新");
     const update = await checkUpstream();
     if (!update) {
       throw new Error("No update available");
@@ -204,11 +214,16 @@ async function doDownloadUpdate(
         break;
     }
   });
+  // 另一入口可能在下载期间重新检查并发现版本变化。
+  if (cachedUpdate?.version !== update.version) throw new Error("更新版本已变化，请重新检查更新");
   downloadedUpdate = update;
 }
 
 // 安装已下载的更新并重启
-export async function installUpdate(): Promise<void> {
+export async function installUpdate(version?: string): Promise<void> {
+  if (version && version !== downloadedUpdate?.version) {
+    throw new Error("更新版本已变化，请重新检查更新");
+  }
   // 安装同样只允许一个：重复调用会触发两次安装器 + 两次 relaunch
   if (inFlightInstall) return inFlightInstall;
   inFlightInstall = doInstallUpdate().finally(() => {
@@ -223,20 +238,31 @@ async function doInstallUpdate(): Promise<void> {
   }
   // Windows 安装器会直接退出当前进程，无法依赖 RunEvent::Exit 清理系统代理。
   const update = downloadedUpdate;
-  const stopped = await commands.routingStop();
-  if (stopped.status === "error") throw new Error(stopped.error);
-  await update.install();
-  downloadedUpdate = null;
+  try {
+    const stopped = await commands.routingStop();
+    if (stopped.status === "error") throw stopped.error;
+  } catch (error) {
+    throw new UpdateRoutingError(error);
+  }
+  if (downloadedUpdate !== update) throw new Error("更新版本已变化，请重新检查更新");
+  // 安装器已经接手后沿用原有失败处理。只有清理阶段失败才复用本次安装包。
+  try {
+    await update.install();
+  } finally {
+    if (downloadedUpdate === update) downloadedUpdate = null;
+  }
   await relaunch();
 }
 
 // 下载并安装更新（保留原有功能）
 export async function downloadAndInstallUpdate(
-  onProgress?: (progress: number, total: number) => void
+  onProgress?: (progress: number, total: number) => void,
+  version?: string,
 ): Promise<void> {
   // 两个入口共用下载锁和安装前的系统代理恢复流程。
+  if (inFlightInstall) return inFlightInstall;
   await downloadUpdate(onProgress);
-  await installUpdate();
+  await installUpdate(version);
 }
 
 // ========== 架构检测（处理 Intel 二进制装在 Apple Silicon 上的更新错配） ==========

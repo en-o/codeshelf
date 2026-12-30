@@ -66,6 +66,7 @@ impl Runtime {
                 pac_url: None,
                 pac_warning: None,
                 restore_pending: false,
+                restore_damaged: false,
                 connections: 0,
                 bytes_in: 0,
                 bytes_out: 0,
@@ -73,13 +74,18 @@ impl Runtime {
             };
         };
         let session = &worker.session;
-        let pac = session.pac.lock().await;
+        let mut pac = session.pac.lock().await;
+        let pac_warning = match pac.as_mut() {
+            Some(pac) => pac.warning().await,
+            None => None,
+        };
         let (status, last_error) = session.phase.borrow().clone();
         RoutingStatus {
             status: status.into(),
             pac_url: pac.as_ref().map(|p| p.url.clone()),
-            pac_warning: pac.as_ref().and_then(|p| p.warning.clone()),
+            pac_warning,
             restore_pending: false,
+            restore_damaged: false,
             connections: session.connections.load(Relaxed),
             bytes_in: session.bytes_in.load(Relaxed),
             bytes_out: session.bytes_out.load(Relaxed),

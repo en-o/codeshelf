@@ -110,8 +110,7 @@ pub(super) fn get_extra_path_dirs() -> Vec<String> {
 pub(super) fn clean_wsl_output(output: &[u8]) -> String {
     String::from_utf8_lossy(output)
         .trim()
-        .replace('\r', "")
-        .replace('\0', "")
+        .replace(['\r', '\0'], "")
 }
 
 /// 非 Windows 的 stub —— detect.rs 在 cfg 之外引用了该符号

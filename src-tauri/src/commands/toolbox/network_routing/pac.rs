@@ -11,7 +11,7 @@ use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 pub(super) struct Server {
     http: JoinHandle<()>,
     pub url: String,
-    pub warning: Option<String>,
+    warning: Option<String>,
     guard: Option<system_proxy::Guard>,
     revision: u64,
 }
@@ -83,6 +83,23 @@ impl Server {
             server.guard = Some(system_proxy::install(server.url.clone()).await?);
         }
         Ok(server)
+    }
+
+    pub async fn warning(&mut self) -> Option<String> {
+        let guard = self.guard.as_mut()?;
+        if !guard.alive() {
+            return Some(
+                "PAC 守护进程已退出，异常退出时可能无法恢复。请停止后重新启动分流。".into(),
+            );
+        }
+        if let Some(warning) = &self.warning {
+            return Some(warning.clone());
+        }
+        // 只读检查，不因 VPN 暂时接管而覆盖它的设置或永久禁用后续检查。
+        system_proxy::check_active(self.url.clone())
+            .await
+            .err()
+            .map(|e| e.to_string())
     }
 
     pub async fn refresh(&mut self) {

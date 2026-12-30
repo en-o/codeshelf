@@ -590,7 +590,7 @@ async fn get_wsl_distros() -> AppResult<Vec<String>> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let distros: Vec<String> = stdout
         .lines()
-        .map(|s| s.trim().replace('\0', "").replace('\r', ""))
+        .map(|s| s.trim().replace(['\r', '\0'], ""))
         .filter(|s| !s.is_empty())
         .collect();
 

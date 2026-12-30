@@ -9,9 +9,24 @@ const ARG: &str = "--codeshelf-pac-guard";
 const READY: u8 = b'R';
 const STOP: u8 = b'S';
 
+pub(super) struct Lock {
+    _file: File,
+}
+
+#[cfg(unix)]
+impl Drop for Lock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // 并发 fork 的子进程可能在 exec 前仍持有副本。显式解锁让下一次恢复立即可用。
+        if unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) } != 0 {
+            log::warn!("释放 PAC 文件锁失败：{}", io::Error::last_os_error());
+        }
+    }
+}
+
 // 锁文件不随 JSON 的原子替换而变化。进程被杀后内核释放锁，无需清理 PID 文件。
 // 守护进程持锁到恢复结束，防止快速重启时旧进程删除新会话的恢复记录。
-pub(super) fn lock() -> AppResult<File> {
+pub(super) fn lock() -> AppResult<Lock> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
     #[cfg(windows)]
@@ -27,7 +42,7 @@ pub(super) fn lock() -> AppResult<File> {
             return Err(io::Error::last_os_error().into());
         }
     }
-    Ok(file)
+    Ok(Lock { _file: file })
 }
 
 pub(crate) fn run_proxy_guard() -> bool {
@@ -77,11 +92,15 @@ pub(in super::super) struct Guard {
     #[cfg(not(test))]
     child: tokio::process::Child,
     #[cfg(test)]
-    _lock: File,
+    _lock: Lock,
 }
 
 #[cfg(not(test))]
 impl Guard {
+    pub(in super::super) fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     pub(super) async fn start(url: &str) -> AppResult<Self> {
         use std::{process::Stdio, time::Duration};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -132,6 +151,10 @@ impl Guard {
 // libtest 的入口和存储目录都不同于桌面进程。常规单测模拟持锁，管道协议另测。
 #[cfg(test)]
 impl Guard {
+    pub(in super::super) fn alive(&mut self) -> bool {
+        true
+    }
+
     pub(super) async fn start(_: &str) -> AppResult<Self> {
         Ok(Self { _lock: lock()? })
     }
@@ -143,9 +166,26 @@ impl Guard {
 mod tests {
     use super::*;
     use crate::commands::toolbox::{network_routing::system_proxy::*, tunnel_store};
+    use crate::storage;
     use std::io::{pipe, BufReader};
 
     const URL: &str = "http://127.0.0.1:2222/0123456789abcdef0123456789abcdef/codeshelf.pac?v=0";
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn duplicate_descriptor_does_not_delay_the_next_recovery() {
+        let _guard = tunnel_store::tests::COMMANDS.lock().await;
+        config().unwrap().ensure_dirs().unwrap();
+        let owner = lock().unwrap();
+        // 模拟同时启动的其他子进程在 exec 前暂时持有同一个文件描述。
+        let inherited = owner._file.try_clone().unwrap();
+        assert!(lock().is_err());
+        drop(owner);
+        let next = lock().unwrap();
+        drop(inherited);
+        assert!(lock().is_err());
+        drop(next);
+    }
 
     fn armed() -> (io::PipeWriter, std::thread::JoinHandle<AppResult<()>>) {
         let (read, mut parent) = pipe().unwrap();
@@ -153,7 +193,13 @@ mod tests {
         let worker = std::thread::spawn(move || watch(BufReader::new(read), write));
         writeln!(parent, "{URL}").unwrap();
         let mut ready = [0];
-        reply.read_exact(&mut ready).unwrap();
+        if let Err(error) = reply.read_exact(&mut ready) {
+            drop(parent);
+            panic!(
+                "守护进程未就绪：{error}，退出结果：{:?}",
+                worker.join().unwrap()
+            );
+        }
         assert_eq!(ready, [READY]);
         (parent, worker)
     }

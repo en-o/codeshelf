@@ -639,8 +639,10 @@ async fn command_config_preview_and_pac_route_mock_site_requests_consistently() 
         "https://shop.test:8443/",
     ];
     let routes = evaluate_pac(&pac, &urls);
-    let (result, _ssh) = tokio::join!(routing_start(Some(SECRET.into())), mock.accept());
-    result.unwrap();
+    let ((), _ssh) = tokio::try_join!(routing_start(Some(SECRET.into())), async {
+        Ok(mock.accept().await)
+    })
+    .unwrap();
     assert!(routing_save_server(server).await.is_err());
     assert!(routing_set_auto_pac(false).await.is_err());
     assert!(routing_restore_proxy().await.is_err());

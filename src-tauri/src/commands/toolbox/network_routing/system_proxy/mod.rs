@@ -1,11 +1,11 @@
 // 系统代理是用户共享状态。只在空闲时写入，刷新和撤销前都核对本实例的完整 URL。
 use super::super::tunnel_store::config;
-use crate::{
-    error::{AppError, AppResult},
-    storage,
-};
+use crate::error::{AppError, AppResult};
+use journal::{load, path};
+pub(super) use journal::{pending, recovery_status};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+
+mod journal;
 
 mod guard;
 pub(crate) use guard::run_proxy_guard;
@@ -26,9 +26,13 @@ mod platform;
 #[cfg(test)]
 mod platform;
 
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "linux.rs"]
+mod linux_tests;
+
 const CONFLICT: &str =
     "检测到已有代理、自动发现或已保存的 PAC 地址，未接管系统代理。可关闭自动配置，按手动说明操作。";
-const CHANGED: &str = "系统代理已被其他程序或用户修改，已停止更新 PAC，请检查系统设置。";
+const CHANGED: &str = "系统代理已被其他程序或用户修改，请检查系统设置。";
 
 #[derive(Clone, Default, PartialEq, Debug)]
 struct Settings {
@@ -39,25 +43,31 @@ struct Settings {
 
 // 只允许接管空地址和关闭的开关。保留 macOS「键不存在」与「值为空」的区别。
 // 记录更新前后两个地址，覆盖落盘后、系统写入前发生崩溃的窗口。
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize)]
 struct Lease {
     target: String,
     had_flag: bool,
     had_url: bool,
     url: String,
     previous: Option<String>,
+    // 在撤销系统地址之前落盘，覆盖提交已成功但系统尚未应用时的断点。
+    #[serde(default)]
+    restoring: bool,
 }
 
-fn path() -> AppResult<PathBuf> {
-    Ok(config()?.data_dir.join(".routing-pac.json"))
-}
+impl Lease {
+    fn valid(&self) -> bool {
+        !self.target.is_empty()
+            && super::pac::is_local_url(&self.url)
+            && self
+                .previous
+                .as_deref()
+                .is_none_or(|prev| super::pac::is_local_url(prev) && self.same_session(prev))
+    }
 
-pub(super) fn pending() -> AppResult<bool> {
-    Ok(path()?.try_exists()?)
-}
-
-fn load() -> AppResult<Lease> {
-    storage::load_json_checked(&path()?, "系统 PAC 恢复记录")
+    fn same_session(&self, url: &str) -> bool {
+        self.url.split('?').next() == url.split('?').next()
+    }
 }
 
 fn prepare(previous: Option<String>, url: String) -> AppResult<(Lease, Settings)> {
@@ -65,7 +75,8 @@ fn prepare(previous: Option<String>, url: String) -> AppResult<(Lease, Settings)
     let current = platform::read(&target)?;
     let lease = if let Some(ref old) = previous {
         let lease = load()?;
-        if lease.target != target
+        if lease.restoring
+            || lease.target != target
             || lease.url != *old
             || current.other
             || current.enabled != Some(true)
@@ -91,6 +102,7 @@ fn prepare(previous: Option<String>, url: String) -> AppResult<(Lease, Settings)
         Lease {
             target,
             had_flag: current.enabled.is_some(),
+            restoring: false,
             had_url: current.url.is_some(),
             url,
             previous,
@@ -100,7 +112,13 @@ fn prepare(previous: Option<String>, url: String) -> AppResult<(Lease, Settings)
 }
 
 fn commit((lease, current): (Lease, Settings)) -> AppResult<()> {
-    storage::save_json_atomic(&path()?, &lease, "系统 PAC 恢复记录")?;
+    if let Err(e) = journal::save(&lease) {
+        // 首次启用在两份记录落盘之前没有写入系统。刷新中断则保留新旧两个地址。
+        if lease.previous.is_none() {
+            journal::clear()?;
+        }
+        return Err(e);
+    }
     let next = Settings {
         enabled: Some(true),
         url: Some(lease.url.clone()),
@@ -131,6 +149,7 @@ pub(crate) fn recover() -> AppResult<()> {
         return Ok(());
     }
     let _lock = guard::lock()?;
+    journal::adopt_legacy()?;
     recover_owned(None)
 }
 
@@ -139,33 +158,38 @@ fn recover_owned(session: Option<&str>) -> AppResult<()> {
     if !pending()? {
         return Ok(());
     }
-    let lease = load()?;
-    // 更新规则只会改变查询参数。旧进程无权清理其他随机路径的恢复记录。
-    if let Some(url) = session {
-        let base = url.split('?').next();
-        if lease.url.split('?').next() != base
-            || lease
-                .previous
-                .as_ref()
-                .is_some_and(|old| old.split('?').next() != base)
-        {
-            return Err(CHANGED.into());
-        }
+    let mut lease = load()?;
+    if session.is_some_and(|url| !lease.same_session(url)) {
+        return Err(CHANGED.into());
     }
+    #[cfg(any(test, target_os = "macos"))]
+    let Some(current) = platform::read_for_recovery(&lease.target)?
+    else {
+        // 已核实原网络服务消失，不向新主服务写入任何值。
+        return journal::clear();
+    };
+    #[cfg(not(any(test, target_os = "macos")))]
     let current = platform::read(&lease.target)?;
-    if current.url.as_ref().is_some_and(|url| {
-        super::pac::is_local_url(url) && (url == &lease.url || Some(url) == lease.previous.as_ref())
-    }) {
-        // 用户后来打开的其他代理保持原样，只撤销我们的两个字段。
-        let original = Settings {
-            enabled: lease.had_flag.then_some(false),
-            url: lease.had_url.then(String::new),
-            other: current.other,
-        };
+
+    let original = Settings {
+        enabled: lease.had_flag.then_some(false),
+        url: lease.had_url.then(String::new),
+        other: current.other,
+    };
+    if current
+        .url
+        .as_ref()
+        .is_some_and(|url| url == &lease.url || Some(url) == lease.previous.as_ref())
+    {
+        lease.restoring = true;
+        journal::save(&lease)?;
         replace(&lease.target, &current, &original)?;
+    } else if lease.restoring && current == original {
+        // 写入已完成。只补发系统通知，绝不重写代理或清空外部程序的新地址。
+        #[cfg(any(test, target_os = "macos", target_os = "windows"))]
+        platform::notify(&lease.target, &current)?;
     }
-    fs::remove_file(path()?)?;
-    Ok(())
+    journal::clear()
 }
 
 async fn blocking<T: Send + 'static>(
@@ -206,4 +230,26 @@ pub(super) async fn restore() -> AppResult<()> {
     blocking(recover)
         .await
         .map_err(|e| AppError::other(format!("未能恢复系统代理，请重试：{e}")))
+}
+
+pub(super) async fn confirm_manual_restore() -> AppResult<()> {
+    blocking(journal::confirm_damaged).await
+}
+
+pub(super) async fn check_active(url: String) -> AppResult<()> {
+    blocking(move || {
+        let target = platform::target(Some(&url))?;
+        journal::check_session(&target, &url)?;
+        let current = platform::read(&target)?;
+        if current.other || current.enabled != Some(true) || current.url.as_ref() != Some(&url) {
+            return Err("当前网络没有使用本次 PAC".into());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| {
+        AppError::other(format!(
+            "未能确认系统分流生效。{e} 请检查 VPN 或系统代理，已保留当前设置。"
+        ))
+    })
 }

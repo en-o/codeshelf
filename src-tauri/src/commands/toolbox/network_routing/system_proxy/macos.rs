@@ -6,11 +6,13 @@ use security_framework_sys::authorization::{
 use std::ptr;
 use system_configuration::{
     core_foundation::{
+        array::CFArray,
         base::{CFType, TCFType},
         dictionary::CFDictionary,
         string::CFString,
     },
     dynamic_store::SCDynamicStoreBuilder,
+    network_configuration::SCNetworkService,
     preferences::SCPreferences,
     sys::{network_configuration::*, preferences::*},
 };
@@ -23,12 +25,16 @@ pub(super) fn target(previous: Option<&str>) -> AppResult<String> {
         .ok_or("无法读取当前网络服务")?;
     // 同时检查当前生效的代理，避免忽略描述文件、VPN 等提供的设置。
     let effective = settings(&store.get_proxies().ok_or("无法确认当前系统代理")?)?;
-    if effective.other
-        || (effective.enabled == Some(true) && previous.is_none())
-        || effective
-            .url
-            .as_deref()
-            .is_some_and(|url| !url.is_empty() && Some(url) != previous)
+    if let Some(url) = previous {
+        if effective.other
+            || effective.enabled != Some(true)
+            || effective.url.as_deref() != Some(url)
+        {
+            return Err(CHANGED.into());
+        }
+    } else if effective.other
+        || effective.enabled == Some(true)
+        || effective.url.as_deref().is_some_and(|url| !url.is_empty())
     {
         return Err(CONFLICT.into());
     }
@@ -82,8 +88,8 @@ fn protocol(prefs: &SCPreferences, target: &str) -> AppResult<(CFType, Dict)> {
     }
 }
 
-pub(super) fn read(target: &str) -> AppResult<Settings> {
-    let prefs = unsafe {
+fn preferences() -> AppResult<SCPreferences> {
+    unsafe {
         let raw = SCPreferencesCreate(
             ptr::null(),
             CFString::new("CodeShelf").as_concrete_TypeRef(),
@@ -92,13 +98,48 @@ pub(super) fn read(target: &str) -> AppResult<Settings> {
         if raw.is_null() {
             return Err("无法读取系统网络偏好设置".into());
         }
-        SCPreferences::wrap_under_create_rule(raw)
-    };
-    let (_, dict) = protocol(&prefs, target)?;
+        Ok(SCPreferences::wrap_under_create_rule(raw))
+    }
+}
+
+pub(super) fn read(target: &str) -> AppResult<Settings> {
+    let (_, dict) = protocol(&preferences()?, target)?;
     settings(&dict)
 }
 
+pub(super) fn read_for_recovery(target: &str) -> AppResult<Option<Settings>> {
+    let prefs = preferences()?;
+    match protocol(&prefs, target) {
+        Ok((_, dict)) => settings(&dict).map(Some),
+        Err(error) => {
+            // 单次查询失败不代表服务被删除。枚举所有位置（含停用服务），不能只看主服务。
+            let services = unsafe {
+                let raw = SCNetworkServiceCopyAll(prefs.as_concrete_TypeRef());
+                if raw.is_null() {
+                    return Err(error);
+                }
+                CFArray::<SCNetworkService>::wrap_under_create_rule(raw)
+            };
+            if services
+                .iter()
+                .any(|s| s.id().is_none_or(|id| id == target))
+            {
+                return Err(error);
+            }
+            Ok(None)
+        }
+    }
+}
+
 pub(super) fn replace(target: &str, current: &Settings, next: &Settings) -> AppResult<()> {
+    apply(target, current, Some(next))
+}
+
+pub(super) fn notify(target: &str, current: &Settings) -> AppResult<()> {
+    apply(target, current, None)
+}
+
+fn apply(target: &str, current: &Settings, next: Option<&Settings>) -> AppResult<()> {
     // 通过系统授权面板申请写入权限。锁内重新读取，保留所有例外列表及未改动的代理项。
     unsafe {
         let mut auth = ptr::null_mut();
@@ -124,22 +165,25 @@ pub(super) fn replace(target: &str, current: &Settings, next: &Settings) -> AppR
             if settings(&dict)? != *current {
                 return Err(CHANGED.into());
             }
-            // 等待守护进程或系统授权时，VPN 可能已切换主服务或提供了新代理。
-            // 撤销仍按原服务 ID 核对，不能误改切换后的服务。
-            if next.enabled == Some(true)
-                && self::target(current.url.as_deref().filter(|url| !url.is_empty()))? != target
-            {
-                return Err(CHANGED.into());
+            if let Some(next) = next {
+                // 等待授权期间主服务或生效代理可能变化，撤销仍按原服务 ID 定位。
+                if next.enabled == Some(true)
+                    && self::target(current.url.as_deref().filter(|url| !url.is_empty()))? != target
+                {
+                    return Err(CHANGED.into());
+                }
+                let updated = updated(&dict, next);
+                if SCNetworkProtocolSetConfiguration(
+                    proto.as_CFTypeRef(),
+                    updated.as_concrete_TypeRef(),
+                ) == 0
+                    || SCPreferencesCommitChanges(raw) == 0
+                {
+                    return Err("系统未能保存 PAC，请检查网络设置权限".into());
+                }
             }
-            let updated = updated(&dict, next);
-            if SCNetworkProtocolSetConfiguration(
-                proto.as_CFTypeRef(),
-                updated.as_concrete_TypeRef(),
-            ) == 0
-                || SCPreferencesCommitChanges(raw) == 0
-                || SCPreferencesApplyChanges(raw) == 0
-            {
-                return Err("系统未能应用 PAC，请检查网络设置权限".into());
+            if SCPreferencesApplyChanges(raw) == 0 {
+                return Err("系统未能应用 PAC，请检查网络设置权限并重试".into());
             }
             Ok(())
         })();

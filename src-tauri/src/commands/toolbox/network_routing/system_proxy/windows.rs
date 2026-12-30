@@ -90,6 +90,19 @@ pub(super) fn replace(_: &str, current: &Settings, next: &Settings) -> AppResult
             info.dwSize,
         )
         .map_err(|e| AppError::other(format!("保存 Windows 代理失败：{e}")))?;
+    }
+    refresh()
+}
+
+pub(super) fn notify(target: &str, current: &Settings) -> AppResult<()> {
+    if read(target)? != *current {
+        return Err(CHANGED.into());
+    }
+    refresh()
+}
+
+fn refresh() -> AppResult<()> {
+    unsafe {
         for option in [INTERNET_OPTION_SETTINGS_CHANGED, INTERNET_OPTION_REFRESH] {
             InternetSetOptionW(None, option, None, 0)
                 .map_err(|e| AppError::other(format!("刷新 Windows 代理失败：{e}")))?;

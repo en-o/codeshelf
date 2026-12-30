@@ -5,6 +5,7 @@ import {
   silentCheckForUpdates,
   downloadUpdate,
   installUpdate,
+  UpdateRoutingError,
   getArchStatus,
   openCorrectArchDownload,
   type UpdateInfo,
@@ -17,7 +18,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 const RELEASES_URL = "https://github.com/en-o/codeshelf/releases/latest";
 const DEFAULT_RELEASE_NOTE = "修复了一些问题";
 
-type UpdateState = "idle" | "checking" | "available" | "downloading" | "ready" | "error";
+type UpdateState = "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "error";
 
 function getReleaseNotes(info: UpdateInfo | null): string {
   if (!info?.body || !info.body.trim()) return DEFAULT_RELEASE_NOTE;
@@ -30,6 +31,7 @@ export function UpdateNotification() {
   const [progress, setProgress] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
+  const [routingError, setRoutingError] = useState("");
   /** 架构不匹配时阻塞自动下载，等用户确认 */
   const [archMismatch, setArchMismatch] = useState<ArchStatus | null>(null);
   const autoUpdate = useSettingsStore((state) => state.autoUpdate);
@@ -140,9 +142,17 @@ export function UpdateNotification() {
   }
 
   async function handleInstall() {
+    setState("installing");
+    setRoutingError("");
     try {
-      await installUpdate();
+      await installUpdate(updateInfo?.version);
     } catch (error) {
+      if (error instanceof UpdateRoutingError) {
+        setState("ready");
+        setRoutingError(error.message);
+        showToast("warning", "更新安装已暂停", error.message);
+        return;
+      }
       console.error("Install failed:", error);
       setState("error");
       // 记录安装失败
@@ -177,6 +187,13 @@ export function UpdateNotification() {
   }
 
   const releaseNotes = getReleaseNotes(updateInfo);
+  const [title, detail] = {
+    available: [`发现新版本${updateInfo?.version ? ` v${updateInfo.version}` : ""}`, "正在后台下载..."],
+    downloading: ["正在下载更新...", `${progress}%`],
+    ready: routingError ? ["更新安装已暂停", routingError] : ["更新已就绪", "点击安装并重启应用"],
+    installing: ["正在准备安装", "安装完成后将重启应用"],
+    error: ["自动更新失败", "请手动前往下载页面获取新版本"],
+  }[state];
 
   return (
     <div className="fixed bottom-4 left-4 z-50 max-w-sm animate-slide-up">
@@ -195,12 +212,12 @@ export function UpdateNotification() {
           <div className="flex items-start gap-3">
             {/* 图标 */}
             <div className="flex-shrink-0">
-              {state === "downloading" ? (
+              {state === "downloading" || state === "installing" ? (
                 <RefreshCw className="w-5 h-5 text-blue-500 animate-spin" />
+              ) : state === "error" || routingError ? (
+                <AlertCircle className="w-5 h-5 text-orange-500" />
               ) : state === "ready" ? (
                 <CheckCircle className="w-5 h-5 text-green-500" />
-              ) : state === "error" ? (
-                <AlertCircle className="w-5 h-5 text-orange-500" />
               ) : (
                 <Download className="w-5 h-5 text-blue-500" />
               )}
@@ -208,24 +225,8 @@ export function UpdateNotification() {
 
             {/* 内容 */}
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-gray-900">
-                {state === "downloading"
-                  ? "正在下载更新..."
-                  : state === "ready"
-                  ? "更新已就绪"
-                  : state === "error"
-                  ? "自动更新失败"
-                  : `发现新版本${updateInfo?.version ? ` v${updateInfo.version}` : ''}`}
-              </p>
-              <p className="text-xs text-gray-500 mt-0.5">
-                {state === "downloading"
-                  ? `${progress}%`
-                  : state === "ready"
-                  ? "点击安装并重启应用"
-                  : state === "error"
-                  ? "请手动前往下载页面获取新版本"
-                  : "正在后台下载..."}
-              </p>
+              <p className="text-sm font-medium text-gray-900">{title}</p>
+              <p className="text-xs text-gray-500 mt-0.5 break-words">{detail}</p>
             </div>
 
             {/* 关闭按钮 */}
@@ -268,7 +269,7 @@ export function UpdateNotification() {
               className="mt-3 w-full flex items-center justify-center gap-2 px-3 py-2 bg-green-500 text-white text-sm font-medium rounded-lg hover:bg-green-600 transition-colors"
             >
               <Download className="w-4 h-4" />
-              立即安装并重启
+              {routingError ? "重试安装并重启" : "立即安装并重启"}
             </button>
           )}
 

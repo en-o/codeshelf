@@ -320,7 +320,7 @@ pub struct WslConfigDirResult {
 #[specta::specta]
 pub async fn get_wsl_config_dir(distro: String) -> AppResult<WslConfigDirResult> {
     // 清理 distro 名称中的特殊字符
-    let distro = distro.trim().replace('\r', "").replace('\0', "");
+    let distro = distro.trim().replace(['\r', '\0'], "");
 
     // 获取 WSL 用户的 home 目录
     let output = new_command("wsl")

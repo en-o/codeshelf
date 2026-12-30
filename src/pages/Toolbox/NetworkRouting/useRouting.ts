@@ -39,15 +39,17 @@ export function useRouting() {
   }, []);
 
   const active = !!status && ["starting", "running", "reconnecting"].includes(status.status);
+  // 强退后立即重开时，守护进程可能仍在恢复。页面可见时继续核对，恢复完成即停止轮询。
+  const watchStatus = active || !!status?.restorePending;
   // 首次握手后可能正在等用户核对指纹，此时后端已停止。等确认流程结束再读取状态。
-  usePolling(refresh, 2000, active && !attempt.current && !stopping && !error);
+  usePolling(refresh, 2000, watchStatus && !attempt.current && !stopping);
 
   async function start(secret: string | null) {
     const token = Symbol();
     attempt.current = token;
     const current = () => attempt.current === token;
     request.current++;
-    setStatus({ pacUrl: null, pacWarning: null, restorePending: false, status: "starting", connections: 0, bytesIn: 0, bytesOut: 0, lastError: null });
+    setStatus({ pacUrl: null, pacWarning: null, restorePending: false, restoreDamaged: false, status: "starting", connections: 0, bytesIn: 0, bytesOut: 0, lastError: null });
     try {
       await startWithHostKeyTrust(() => unwrap(commands.routingStart(secret)), current);
     } catch (e) {

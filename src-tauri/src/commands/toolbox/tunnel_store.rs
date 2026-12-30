@@ -14,10 +14,10 @@ pub(super) use crate::storage::get_storage_config as config;
 pub(super) fn config() -> AppResult<&'static StorageConfig> {
     static TEMP: std::sync::OnceLock<StorageConfig> = std::sync::OnceLock::new();
     Ok(TEMP.get_or_init(|| {
-        let data_dir = storage::unique_test_dir("codeshelf-tunnels");
+        let root = storage::unique_test_dir("codeshelf-tunnels");
         StorageConfig {
-            logs_dir: data_dir.join("logs"),
-            data_dir,
+            logs_dir: root.join("logs"),
+            data_dir: root.join("data"),
         }
     }))
 }

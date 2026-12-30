@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { createElement } from "react";
+import { Children, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const stubs = {
@@ -13,8 +13,9 @@ const stubs = {
     export const useEffect = fn => mock.effects.push(fn);
     export const useRef = current => ({current});
     export const useState = initial => {
-      const index = mock.state.push(initial) - 1;
-      return [initial, next => {
+      const index = mock.cursor === undefined ? mock.state.length : mock.cursor++;
+      if (index === mock.state.length) mock.state.push(initial);
+      return [mock.state[index], next => {
         mock.state[index] = typeof next === "function" ? next(mock.state[index]) : next;
       }];
     };
@@ -26,9 +27,13 @@ const stubs = {
       routingStart: secret => mock.start(secret),
       routingStop: () => mock.stop(),
       routingStatus: () => mock.status(),
+      routingGetConfig: () => mock.routingConfig(),
+      routingRestoreProxy: () => mock.restoreProxy(),
+      routingConfirmProxyRestored: () => mock.confirmProxyRestored(),
     };
   `,
   "@/components/common/Dialog": 'export const Dialog = ({children}) => children;',
+  "../ToolPanelHeader": "export const ToolPanelHeader = ({actions}) => actions;",
   "@/components/common/useConfirm": 'import {mock} from "mock"; export const confirmDialog = options => mock.confirm(options);',
   "@/components/common/MarkdownContent": "export const MarkdownContent = () => null;",
   "@/components/ui": `
@@ -67,6 +72,7 @@ const built = await build({
       export * from "@/pages/Toolbox/ReverseTunnel/ReverseTunnelDetails";
       export * from "@/pages/Toolbox/ReverseTunnel/TunnelFormDialog";
       export * from "@/pages/Toolbox/NetworkRouting/useRouting";
+      export * from "@/pages/Toolbox/NetworkRouting";
       export * from "@/pages/Toolbox/NetworkRouting/ServerDialog";
       export * from "@/pages/Toolbox/NetworkRouting/SiteDialog";
       export * from "@/pages/Toolbox/NetworkRouting/BrowserRules";
@@ -78,7 +84,7 @@ const built = await build({
     name: "offline",
     setup(builder) {
       builder.onResolve({filter: /.*/}, ({path, importer}) => {
-        if (path === "react" && /[\\/]((useTunnelList|usePolling|useRouting)\.ts|SiteDialog\.tsx)$/.test(importer)) {
+        if (path === "react" && /[\\/]((useTunnelList|usePolling|useRouting)\.ts|SiteDialog\.tsx|NetworkRouting[\\/]index\.tsx)$/.test(importer)) {
           return {namespace: "mock", path: "hooks"};
         }
         if (Object.hasOwn(stubs, path)) return {namespace: "mock", path};
@@ -446,6 +452,123 @@ test("系统 PAC 开关、恢复提示与手动配置引导按实际状态显示
   const pending = render(ui.PacSettings, {...props, status:{restorePending:true}});
   assert.match(pending, /恢复系统代理/);
   assert.match(pending, /仅撤销 CodeShelf 写入的地址/);
+});
+
+// 用页面真实的状态读取和可见性轮询，仅替换时钟和 IPC。每轮渲染沿用之前的状态。
+async function mountRouting(t, initial) {
+  mock.state = [];
+  let tick, cancel;
+  globalThis.window = {
+    setTimeout: fn => { tick = fn; return 1; },
+    clearTimeout: () => { tick = undefined; },
+  };
+  globalThis.document = {hidden: false};
+  mock.routingConfig = () => ({status:"ok", data:{
+    autoPac:true, server:{sshHost:"server.test", sshUser:"user", sshPort:22, localPort:10808, auth:{type:"password"}},
+    sites:[{id:"1", name:"home", enabled:true, domains:[]}],
+  }});
+  mock.status = () => ({status:"ok", data:initial});
+  function page() {
+    mock.effects = [];
+    mock.cursor = 0;
+    const tree = ui.NetworkRouting({});
+    delete mock.cursor;
+    return tree;
+  }
+  page();
+  const cleanup = mock.effects.map(effect => effect());
+  t.after(() => {
+    cancel?.();
+    cleanup.forEach(fn => fn?.());
+    delete globalThis.window;
+    delete globalThis.document;
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  return {
+    page,
+    render() {
+      const tree = page();
+      cancel?.();
+      cancel = mock.effects[1]();
+      return renderToStaticMarkup(tree);
+    },
+    get tick() { return tick; },
+  };
+}
+
+test("强退后快速重开，守护进程完成恢复时自动解除启动限制，窗口隐藏时不读取", async t => {
+  const view = await mountRouting(t, {status:"stopped", restorePending:true});
+  const waiting = view.render();
+  assert.match(waiting, /disabled="" title="请先恢复系统代理"/);
+  assert.doesNotMatch(waiting, /已手动核对/);
+  let reads = 0;
+  mock.status = () => { reads++; return {status:"ok", data:{status:"stopped", restorePending:false}}; };
+  document.hidden = true;
+  await view.tick();
+  assert.equal(reads, 0);
+  document.hidden = false;
+  await view.tick();
+  assert.equal(reads, 1);
+  const ready = view.render();
+  assert.doesNotMatch(ready, /恢复系统代理|disabled=""/);
+  assert.match(ready, /启动分流/);
+  assert.equal(view.tick, undefined);
+});
+
+test("VPN 接管、守护异常、规则同步失败或状态读取失败都不会显示已写入系统", async t => {
+  const running = {status:"running", pacUrl:"http://127.0.0.1:1234/token/codeshelf.pac?v=0"};
+  const view = await mountRouting(t, running);
+  assert.match(view.render(), /已写入系统/);
+  for (const pacWarning of ["系统代理已被 VPN 接管", "守护进程已退出", "系统 PAC 未同步", "无法确认系统代理"]) {
+    mock.status = () => ({status:"ok", data:{...running, pacWarning}});
+    await view.tick();
+    const html = view.render();
+    assert.ok(html.includes(pacWarning));
+    assert.doesNotMatch(html, /已写入系统/);
+  }
+  mock.status = () => ({status:"ok", data:running});
+  await view.tick();
+  assert.match(view.render(), /已写入系统/);
+  mock.status = () => ({status:"error", error:"状态读取失败"});
+  await view.tick();
+  const failed = view.render();
+  assert.match(failed, /状态读取失败/);
+  assert.doesNotMatch(failed, /已写入系统/);
+  mock.status = () => ({status:"ok", data:running});
+  await view.tick();
+  assert.match(view.render(), /已写入系统/);
+});
+
+test("恢复记录损坏时提示人工核对，取消不操作，确认后只归档记录", async t => {
+  const view = await mountRouting(t, {status:"stopped", restorePending:true, restoreDamaged:true});
+  const html = view.render();
+  assert.match(html, /原网络服务/);
+  assert.match(html, /codeshelf\.pac/);
+  assert.match(html, /已手动核对/);
+  function findSettings(node) {
+    if (node.type === ui.PacSettings) return node;
+    return Children.toArray(node.props?.children).map(findSettings).find(Boolean);
+  }
+  const settings = findSettings(view.page());
+  let confirmed = false, archived = 0;
+  mock.restoreProxy = () => assert.fail("不能继续自动恢复");
+  mock.confirmProxyRestored = () => {
+    archived++;
+    mock.status = () => ({status:"ok", data:{status:"stopped", restorePending:false}});
+    return {status:"ok", data:null};
+  };
+  mock.toast = () => {};
+  mock.confirm = options => {
+    assert.match(options.description, /保留.*其他代理/);
+    assert.match(options.notice, /归档.*不会修改系统代理/);
+    return confirmed;
+  };
+  await settings.props.onRestore();
+  assert.equal(archived, 0);
+  confirmed = true;
+  await settings.props.onRestore();
+  assert.equal(archived, 1);
+  assert.doesNotMatch(view.render(), /已手动核对|请先手动核对系统代理|disabled=""/);
 });
 
 test("手动 PAC 停止提示用户恢复原配置，自动模式不会提示手动操作", async () => {

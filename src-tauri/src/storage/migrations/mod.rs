@@ -262,16 +262,25 @@ fn backup_directory(src: &Path, dst: &Path) -> AppResult<()> {
     // 目录可能空 —— 仍然创建一个空备份目录，作为"迁移执行过"的证据
     fs::create_dir_all(dst)
         .map_err(|e| crate::error::AppError::from(format!("创建备份目录失败: {}", e)))?;
-    copy_dir_recursive(src, dst)?;
+    copy_dir_recursive(src, dst, true)?;
     Ok(())
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> AppResult<()> {
+fn copy_dir_recursive(src: &Path, dst: &Path, root: bool) -> AppResult<()> {
     for entry in fs::read_dir(src)
         .map_err(|e| crate::error::AppError::from(format!("读取目录 {:?} 失败: {}", src, e)))?
     {
         let entry =
             entry.map_err(|e| crate::error::AppError::from(format!("读取条目失败: {}", e)))?;
+        // 旧版本曾将本机 PAC 记录放在数据根下，不能从历史备份重新激活。
+        if root
+            && matches!(
+                entry.file_name().to_str(),
+                Some(".routing-pac.json" | ".routing-pac.lock")
+            )
+        {
+            continue;
+        }
         let from = entry.path();
         let to = dst.join(entry.file_name());
         let ft = entry
@@ -281,7 +290,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> AppResult<()> {
             fs::create_dir_all(&to).map_err(|e| {
                 crate::error::AppError::from(format!("创建子目录 {:?} 失败: {}", to, e))
             })?;
-            copy_dir_recursive(&from, &to)?;
+            copy_dir_recursive(&from, &to, false)?;
         } else if ft.is_file() {
             fs::copy(&from, &to).map_err(|e| {
                 crate::error::AppError::from(format!("复制 {:?} 失败: {}", from, e))
@@ -405,6 +414,10 @@ pub fn apply_pending_restore(data_dir: &Path) -> AppResult<()> {
     if !flag.exists() {
         return Ok(());
     }
+    // 正常启动已将旧记录移出 data。迁出失败时保留待恢复标记和原目录。
+    if data_dir.join(".routing-pac.json").try_exists()? {
+        return Err("旧版系统 PAC 恢复记录尚未迁出，请检查目录权限后重启".into());
+    }
     let timestamp = fs::read_to_string(&flag)
         .map_err(|e| crate::error::AppError::from(format!("读取 restore 标记失败: {}", e)))?
         .trim()
@@ -454,7 +467,8 @@ fn restore_from_backup_dir(data_dir: &Path, timestamp: &str) -> AppResult<PathBu
     fs::create_dir_all(&staging)
         .map_err(|e| crate::error::AppError::from(format!("创建 staging 失败: {}", e)))?;
 
-    let copied = copy_dir_recursive(&backup_dir, &staging).and_then(|_| verify_staging(&staging));
+    let copied =
+        copy_dir_recursive(&backup_dir, &staging, true).and_then(|_| verify_staging(&staging));
     if let Err(e) = copied {
         let _ = fs::remove_dir_all(&staging);
         return Err(e);

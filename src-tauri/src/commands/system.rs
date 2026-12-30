@@ -672,7 +672,7 @@ fn test_default_terminal() -> AppResult<TerminalTestResult> {
         }
 
         // Fallback to PowerShell
-        return test_powershell();
+        test_powershell()
     }
 
     #[cfg(target_os = "macos")]
