@@ -25,6 +25,17 @@ export function VaultSecretModal({
 }: VaultSecretModalProps) {
   const [revealedKeys, setRevealedKeys] = useState<Set<string>>(() => new Set());
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copying, setCopying] = useState(false);
+  const fieldKeys = [
+    secret.username && "username",
+    secret.password && "password",
+    secret.privateNote && "privateNote",
+    ...secret.extraFields.map((_, idx) => `extra:${idx}`),
+  ].filter(Boolean);
+  const hasCopyableValues = Boolean(
+    secret.username || secret.password || secret.privateNote ||
+      secret.extraFields.some((field) => field.value),
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -33,6 +44,12 @@ export function VaultSecretModal({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
+
+  useEffect(() => {
+    const mask = () => setRevealedKeys(new Set());
+    window.addEventListener("blur", mask);
+    return () => window.removeEventListener("blur", mask);
+  }, []);
 
   function toggleReveal(key: string) {
     setRevealedKeys((prev) => {
@@ -44,6 +61,8 @@ export function VaultSecretModal({
   }
 
   async function handleSecureCopy(field: string, label: string) {
+    if (copying) return;
+    setCopying(true);
     try {
       const clearSecs = await vaultCopySecret(entry.id, field, customPassword);
       setCopiedKey(field);
@@ -57,6 +76,8 @@ export function VaultSecretModal({
       );
     } catch (err) {
       showToast("error", "复制失败", errMsg(err));
+    } finally {
+      setCopying(false);
     }
   }
 
@@ -87,11 +108,36 @@ export function VaultSecretModal({
         </div>
 
         <div className="modal-body space-y-3">
+          {fieldKeys.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-2">
+              {revealedKeys.size < fieldKeys.length && (
+                <Button type="button" size="sm" variant="secondary" onClick={() => setRevealedKeys(new Set(fieldKeys))}>
+                  <Eye size={14} className="mr-1.5" /> 显示全部明文
+                </Button>
+              )}
+              {revealedKeys.size > 0 && (
+                <Button type="button" size="sm" variant="secondary" onClick={() => setRevealedKeys(new Set())}>
+                  <EyeOff size={14} className="mr-1.5" /> 一键脱敏
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={copying || !hasCopyableValues}
+                onClick={() => handleSecureCopy("all", "全部敏感字段")}
+              >
+                {copiedKey === "all" ? <Check size={14} className="mr-1.5" /> : <Copy size={14} className="mr-1.5" />}
+                {copiedKey === "all" ? "已复制全部" : "安全复制全部"}
+              </Button>
+            </div>
+          )}
           {secret.username && (
             <SecretRow
               label="访问账号"
               value={secret.username}
-              masked={false}
+              masked={!revealedKeys.has("username")}
+              onToggleMask={() => toggleReveal("username")}
               copied={copiedKey === "username"}
               onCopy={() => handleSecureCopy("username", "账号")}
             />
@@ -130,7 +176,7 @@ export function VaultSecretModal({
                 masked={!revealedKeys.has(key)}
                 onToggleMask={() => toggleReveal(key)}
                 copied={copiedKey === key}
-                onCopy={() => handleSecureCopy(key, field.label || "字段")}
+                onCopy={field.value ? () => handleSecureCopy(key, field.label || "字段") : undefined}
               />
             );
           })}
@@ -175,7 +221,7 @@ function SecretRow({
   multiline?: boolean;
   copied: boolean;
   onToggleMask?: () => void;
-  onCopy: () => void;
+  onCopy?: () => void;
 }) {
   return (
     <div className="rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/60 p-3">
@@ -192,7 +238,7 @@ function SecretRow({
               {masked ? <Eye size={13} /> : <EyeOff size={13} />}
             </button>
           )}
-          <button
+          {onCopy && <button
             type="button"
             onClick={onCopy}
             className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-blue-400 hover:text-blue-600 transition-colors"
@@ -209,7 +255,7 @@ function SecretRow({
                 安全复制
               </>
             )}
-          </button>
+          </button>}
         </div>
       </div>
       <div

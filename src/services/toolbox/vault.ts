@@ -104,6 +104,10 @@ export function vaultReorderEntries(group: string, orderedIds: string[]): Promis
   return invoke("vault_reorder_entries", { group, orderedIds });
 }
 
+export function vaultMoveEntries(ids: string[], targetGroup: string): Promise<number> {
+  return invoke("vault_move_entries", { ids, targetGroup });
+}
+
 export function vaultSaveEntry(input: VaultEntryInput): Promise<VaultEntrySummary> {
   return invoke("vault_save_entry", { input });
 }

@@ -2444,6 +2444,14 @@ async vaultReorderEntries(group: string, orderedIds: string[]) : Promise<Result<
     else return { status: "error", error: e  as any };
 }
 },
+async vaultMoveEntries(ids: string[], targetGroup: string) : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("vault_move_entries", { ids, targetGroup }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async vaultSaveEntry(input: VaultEntryInput) : Promise<Result<VaultEntrySummary, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("vault_save_entry", { input }) };
@@ -2478,7 +2486,7 @@ async vaultRevealSecret(id: string, customPassword: string | null) : Promise<Res
 },
 /**
  * 在后端解密指定敏感字段并直写系统剪贴板（自动绕过剪贴板历史监控 + 可选定时清空）。
- * `field` 支持: `"username"` | `"password"` | `"privateNote"` | `"extra:<index>"`。
+ * `field` 支持: `"username"` | `"password"` | `"privateNote"` | `"extra:<index>"` | `"all"`。
  */
 async vaultCopySecret(id: string, field: string, customPassword: string | null) : Promise<Result<number, string>> {
     try {

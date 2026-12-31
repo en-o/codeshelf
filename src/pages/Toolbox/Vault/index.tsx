@@ -7,6 +7,8 @@ import {
   Eye,
   FileDown,
   FileUp,
+  Folder,
+  FolderInput,
   Globe,
   KeyRound,
   Lock,
@@ -18,6 +20,7 @@ import {
   Shield,
   ShieldCheck,
   Star,
+  Tags,
   Trash2,
   User,
   X,
@@ -46,6 +49,7 @@ import {
   vaultImportBookmarks,
   vaultListEntries,
   vaultLock,
+  vaultMoveEntries,
   vaultReorderEntries,
   vaultReorderGroups,
   vaultRevealSecret,
@@ -57,6 +61,7 @@ import {
   type VaultStatus,
 } from "@/services/toolbox/vault";
 import { CustomPasswordPrompt, MasterPasswordModal } from "./VaultAuthModals";
+import { VaultBatchMoveDialog } from "./VaultBatchMoveDialog";
 import { VaultEntryDialog } from "./VaultEntryDialog";
 import { VaultSecretModal } from "./VaultSecretModal";
 
@@ -79,6 +84,11 @@ export function VaultTool({ onBack }: VaultToolProps) {
 
   const [tab, setTab] = useState<FilterTab>("all");
   const [search, setSearch] = useState("");
+  const [groupFilter, setGroupFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchMoveIds, setBatchMoveIds] = useState<string[] | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [draggingGroup, setDraggingGroup] = useState<string | null>(null);
   const [dragOverGroup, setDragOverGroup] = useState<string | null>(null);
@@ -94,6 +104,7 @@ export function VaultTool({ onBack }: VaultToolProps) {
 
   const [editingEntry, setEditingEntry] = useState<{
     entry: VaultEntrySummary | null;
+    group?: string;
     secret?: VaultSecretPayload | null;
     oldCustomPassword?: string;
   } | null>(null);
@@ -132,30 +143,50 @@ export function VaultTool({ onBack }: VaultToolProps) {
     };
   }, []);
 
-  // 已解锁时每 15 秒同步一次后端自动上锁状态，避免后端到期后页面仍留明文
+  // 自动锁定时关闭已经解密的全局条目，普通编辑和独立密码条目可继续操作。
   useEffect(() => {
     if (!status.unlocked || status.autoLockSecs === 0) return;
-    const timer = setInterval(async () => {
+    let stopped = false;
+    const syncStatus = async () => {
       if (document.hidden) return;
       try {
         const st = await vaultGetStatus();
+        if (stopped) return;
         setStatus(st);
         if (!st.unlocked) {
-          setRevealed(null);
+          setRevealed((current) => current?.entry.lockMode === "global" ? null : current);
+          setEditingEntry((current) =>
+            current?.secret && current.entry?.lockMode === "global" ? null : current,
+          );
           showToast("info", "密码本已自动锁定");
         }
       } catch {
         // ignore transient poll error
       }
-    }, 15_000);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(syncStatus, 15_000);
+    document.addEventListener("visibilitychange", syncStatus);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncStatus);
+    };
   }, [status.unlocked, status.autoLockSecs]);
 
   const groups = useMemo(() => {
     const set = new Set<string>([DEFAULT_SSH_GROUP]);
     for (const e of entries) set.add(e.group || DEFAULT_SSH_GROUP);
-    return Array.from(set);
+    return Array.from(set).sort((a, b) => {
+      if (a === DEFAULT_SSH_GROUP) return -1;
+      if (b === DEFAULT_SSH_GROUP) return 1;
+      return a.localeCompare(b, "zh-CN");
+    });
   }, [entries]);
+
+  const tags = useMemo(
+    () => [...new Set(entries.flatMap((entry) => entry.tags))].sort((a, b) => a.localeCompare(b, "zh-CN")),
+    [entries],
+  );
 
   const tabCounts = useMemo(() => {
     let bookmark = 0;
@@ -175,16 +206,18 @@ export function VaultTool({ onBack }: VaultToolProps) {
       if (tab === "bookmark" && e.kind !== "bookmark") return false;
       if (tab === "secret" && e.kind !== "secret" && !e.hasSecret) return false;
       if (tab === "favorite" && !e.isFavorite) return false;
+      if (groupFilter && (e.group || DEFAULT_SSH_GROUP) !== groupFilter) return false;
+      if (tagFilter && !e.tags.includes(tagFilter)) return false;
       if (!q) return true;
       return (
         e.title.toLowerCase().includes(q) ||
         (e.url?.toLowerCase().includes(q) ?? false) ||
-        e.group.toLowerCase().includes(q) ||
+        (e.group || DEFAULT_SSH_GROUP).toLowerCase().includes(q) ||
         (e.note?.toLowerCase().includes(q) ?? false) ||
         e.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [entries, tab, search]);
+  }, [entries, tab, search, groupFilter, tagFilter]);
 
   const grouped = useMemo(() => {
     const adapt = filteredEntries.map((e) => ({ ...e, status: "stopped" }));
@@ -192,20 +225,28 @@ export function VaultTool({ onBack }: VaultToolProps) {
   }, [filteredEntries, groupOrder]);
 
   const groupNames = useMemo(() => grouped.map((g) => g.name), [grouped]);
-  const isSearching = search.trim().length > 0;
+  const selectedEntries = useMemo(
+    () => filteredEntries.filter((entry) => selectedIds.has(entry.id)),
+    [filteredEntries, selectedIds],
+  );
+  const allSelected = filteredEntries.length > 0 && selectedEntries.length === filteredEntries.length;
+  const hasListFilters = Boolean(search.trim() || groupFilter || tagFilter);
+  const canReorderGroups = !batchMode && !hasListFilters && tab === "all";
   const allExpanded =
     groupNames.length > 0 && groupNames.every((name) => expandedGroups.has(name));
 
-  // 初次加载有数据且只有一个分组时自动展开该组；多分组时默认收起保持整洁
+  // 初次打开时展开分组，直接看到已有条目。
   const didAutoExpandRef = useRef(false);
   useEffect(() => {
     if (!loading && !didAutoExpandRef.current && groupNames.length > 0) {
       didAutoExpandRef.current = true;
-      if (groupNames.length === 1) {
-        setExpandedGroups(new Set(groupNames));
-      }
+      setExpandedGroups(new Set(groupNames));
     }
   }, [loading, groupNames]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [tab, search, groupFilter, tagFilter]);
 
   function toggleGroup(name: string) {
     setExpandedGroups((prev) => {
@@ -216,11 +257,43 @@ export function VaultTool({ onBack }: VaultToolProps) {
     });
   }
 
+  function clearFilters() {
+    setSearch("");
+    setGroupFilter("");
+    setTagFilter("");
+  }
+
+  function endBatchMode() {
+    setBatchMoveIds(null);
+    setBatchMode(false);
+    setSelectedIds(new Set());
+  }
+
+  async function handleBatchMove(targetGroup: string) {
+    if (!batchMoveIds) return;
+    try {
+      const moved = await vaultMoveEntries(batchMoveIds, targetGroup);
+      if (moved === 0) {
+        await refreshAll();
+        showToast("info", "没有需要移动的条目", "请确认目标分组与所选条目的当前分组。");
+        return;
+      }
+      endBatchMode();
+      await refreshAll();
+      if (groupFilter) setGroupFilter(targetGroup);
+      setExpandedGroups((current) => new Set(current).add(targetGroup));
+      showToast("success", `已将 ${moved} 条记录移到「${targetGroup}」`);
+    } catch (err) {
+      showToast("error", "批量移动分组失败", errMsg(err));
+    }
+  }
+
   async function handleLock() {
     try {
       const st = await vaultLock();
       setStatus(st);
       setRevealed(null);
+      setEditingEntry((current) => current?.secret ? null : current);
       showToast("info", "密码本已锁定");
     } catch (err) {
       showToast("error", "锁定失败", errMsg(err));
@@ -295,9 +368,37 @@ export function VaultTool({ onBack }: VaultToolProps) {
         return;
       } catch {
         // 若恰好过期，则退回到仅改公开字段模式
+        void vaultGetStatus().then(setStatus).catch(() => {});
       }
     }
     setEditingEntry({ entry, secret: null });
+  }
+
+  async function unlockExistingForEdit(entry: VaultEntrySummary) {
+    if (entry.lockMode === "custom") {
+      setCustomPrompt({ entry, action: "edit" });
+      return;
+    }
+    try {
+      const current = await vaultGetStatus();
+      setStatus(current);
+      const revealForEdit = async () => {
+        try {
+          const secret = await vaultRevealSecret(entry.id);
+          setEditingEntry((editing) => editing?.entry?.id === entry.id ? { ...editing, secret } : editing);
+        } catch (err) {
+          showToast("error", "解密失败", errMsg(err));
+        }
+      };
+      if (current.unlocked) {
+        await revealForEdit();
+      } else {
+        setPendingAfterUnlock(() => revealForEdit);
+        setAuthModal(current.hasMasterPassword ? "unlock" : "setup");
+      }
+    } catch (err) {
+      showToast("error", "读取解锁状态失败", errMsg(err));
+    }
   }
 
   async function handleCustomPasswordSubmit(pw: string) {
@@ -311,7 +412,9 @@ export function VaultTool({ onBack }: VaultToolProps) {
       } else if (action === "edit") {
         const secret = await vaultRevealSecret(entry.id, pw);
         setCustomPrompt(null);
-        setEditingEntry({ entry, secret, oldCustomPassword: pw });
+        setEditingEntry((editing) =>
+          editing?.entry?.id === entry.id ? { ...editing, secret, oldCustomPassword: pw } : editing,
+        );
       } else {
         const field = action === "copy-password" ? "password" : "username";
         const clearSecs = await vaultCopySecret(entry.id, field, pw);
@@ -334,6 +437,7 @@ export function VaultTool({ onBack }: VaultToolProps) {
       setRevealed(null);
       await refreshAll();
       setExpandedGroups((prev) => new Set(prev).add(saved.group || DEFAULT_SSH_GROUP));
+      if (groupFilter) setGroupFilter(saved.group || DEFAULT_SSH_GROUP);
       showToast("success", input.id ? "条目已更新" : "条目已创建");
     } catch (err) {
       showToast("error", "保存失败", errMsg(err));
@@ -561,7 +665,7 @@ export function VaultTool({ onBack }: VaultToolProps) {
             </div>
 
             <Button
-              onClick={() => setEditingEntry({ entry: null })}
+              onClick={() => setEditingEntry({ entry: null, group: groupFilter || undefined })}
               variant="primary"
               size="sm"
             >
@@ -636,6 +740,89 @@ export function VaultTool({ onBack }: VaultToolProps) {
             </div>
           </div>
 
+          {entries.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
+              <label className="flex items-center gap-1.5">
+                <Folder size={14} className="text-gray-400" />
+                分组
+                <select
+                  value={groupFilter}
+                  onChange={(e) => setGroupFilter(e.target.value)}
+                  className="max-w-48 rounded-lg border border-gray-200 bg-white px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900"
+                >
+                  <option value="">全部分组</option>
+                  {groups.map((group) => <option key={group}>{group}</option>)}
+                  {groupFilter && !groups.includes(groupFilter) && <option>{groupFilter}</option>}
+                </select>
+              </label>
+              <label className="flex items-center gap-1.5">
+                <Tags size={14} className="text-gray-400" />
+                标签
+                <select
+                  value={tagFilter}
+                  onChange={(e) => setTagFilter(e.target.value)}
+                  className="max-w-48 rounded-lg border border-gray-200 bg-white px-2 py-1.5 dark:border-gray-700 dark:bg-gray-900"
+                >
+                  <option value="">全部标签</option>
+                  {tags.map((tag) => <option key={tag}>{tag}</option>)}
+                  {tagFilter && !tags.includes(tagFilter) && <option>{tagFilter}</option>}
+                </select>
+              </label>
+              {hasListFilters && (
+                <>
+                  <span role="status" className="ml-1 text-gray-500 dark:text-gray-400">
+                    {filteredEntries.length} 条结果
+                  </span>
+                  <Button type="button" size="sm" variant="ghost" onClick={clearFilters}>清除筛选</Button>
+                </>
+              )}
+              {!batchMode && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="ml-auto"
+                  disabled={filteredEntries.length === 0}
+                  onClick={() => setBatchMode(true)}
+                >
+                  <FolderInput size={14} className="mr-1.5" /> 批量分组
+                </Button>
+              )}
+            </div>
+          )}
+
+          {batchMode && (
+            <div className="sticky top-14 z-10 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm dark:border-blue-900 dark:bg-blue-950">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  disabled={filteredEntries.length === 0}
+                  checked={allSelected}
+                  ref={(input) => {
+                    if (input) input.indeterminate = selectedEntries.length > 0 && !allSelected;
+                  }}
+                  onChange={() => setSelectedIds(new Set(allSelected ? [] : filteredEntries.map((entry) => entry.id)))}
+                  className="size-4 accent-blue-600"
+                />
+                全选当前结果
+              </label>
+              <span role="status" className="text-xs text-gray-600 dark:text-gray-300">
+                已选 {selectedEntries.length} / {filteredEntries.length} 条
+              </span>
+              <div className="ml-auto flex items-center gap-2">
+                <Button type="button" size="sm" variant="ghost" onClick={endBatchMode}>退出批量分组</Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={selectedEntries.length === 0}
+                  onClick={() => setBatchMoveIds(selectedEntries.map((entry) => entry.id))}
+                >
+                  移动到分组
+                </Button>
+              </div>
+            </div>
+          )}
+
           {loading ? (
             <LoadingSpinner size={32} label="加载中..." className="py-20" />
           ) : grouped.length === 0 ? (
@@ -655,7 +842,7 @@ export function VaultTool({ onBack }: VaultToolProps) {
                 <Button
                   onClick={() => {
                     setTab("all");
-                    setSearch("");
+                    clearFilters();
                   }}
                   variant="secondary"
                   size="sm"
@@ -666,7 +853,7 @@ export function VaultTool({ onBack }: VaultToolProps) {
             </div>
           ) : (
             <div className="space-y-4">
-              {!isSearching && (
+              {!hasListFilters && !batchMode && (
                 <TunnelGroupsToolbar
                   groupCount={grouped.length}
                   allExpanded={allExpanded}
@@ -676,58 +863,70 @@ export function VaultTool({ onBack }: VaultToolProps) {
               )}
 
               {grouped.map((grp, groupIndex) => {
-                const isExpanded = isSearching || expandedGroups.has(grp.name);
+                const isExpanded = batchMode || hasListFilters || expandedGroups.has(grp.name);
                 return (
                   <div key={grp.name} className="space-y-3">
-                    <TunnelGroupHeader
-                      name={grp.name}
-                      count={grp.items.length}
-                      activeCount={0}
-                      expanded={isExpanded}
-                      index={groupIndex}
-                      total={isSearching ? 1 : grouped.length}
-                      isDragOver={
-                        draggingGroup !== null &&
-                        draggingGroup !== grp.name &&
-                        dragOverGroup === grp.name
-                      }
-                      onToggle={() => toggleGroup(grp.name)}
-                      onMoveUp={() =>
-                        handleReorderGroups(moveArrayItem(groupNames, groupIndex, groupIndex - 1))
-                      }
-                      onMoveDown={() =>
-                        handleReorderGroups(moveArrayItem(groupNames, groupIndex, groupIndex + 1))
-                      }
-                      onDragStart={() => setDraggingGroup(grp.name)}
-                      onDragOver={(e) => {
-                        if (draggingGroup && draggingGroup !== grp.name) {
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                      <TunnelGroupHeader
+                        name={grp.name}
+                        count={grp.items.length}
+                        activeCount={0}
+                        expanded={isExpanded}
+                        index={groupIndex}
+                        total={canReorderGroups ? grouped.length : 1}
+                        isDragOver={
+                          draggingGroup !== null &&
+                          draggingGroup !== grp.name &&
+                          dragOverGroup === grp.name
+                        }
+                        onToggle={hasListFilters || batchMode ? undefined : () => toggleGroup(grp.name)}
+                        onMoveUp={() =>
+                          handleReorderGroups(moveArrayItem(groupNames, groupIndex, groupIndex - 1))
+                        }
+                        onMoveDown={() =>
+                          handleReorderGroups(moveArrayItem(groupNames, groupIndex, groupIndex + 1))
+                        }
+                        onDragStart={() => setDraggingGroup(grp.name)}
+                        onDragOver={(e) => {
+                          if (draggingGroup && draggingGroup !== grp.name) {
+                            e.preventDefault();
+                            if (dragOverGroup !== grp.name) setDragOverGroup(grp.name);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverGroup === grp.name) setDragOverGroup(null);
+                        }}
+                        onDrop={(e) => {
+                          if (!draggingGroup || draggingGroup === grp.name) return;
                           e.preventDefault();
-                          if (dragOverGroup !== grp.name) setDragOverGroup(grp.name);
-                        }
-                      }}
-                      onDragLeave={() => {
-                        if (dragOverGroup === grp.name) setDragOverGroup(null);
-                      }}
-                      onDrop={(e) => {
-                        if (!draggingGroup || draggingGroup === grp.name) return;
-                        e.preventDefault();
-                        const fromIdx = groupNames.indexOf(draggingGroup);
-                        if (fromIdx >= 0 && fromIdx !== groupIndex) {
-                          handleReorderGroups(moveArrayItem(groupNames, fromIdx, groupIndex));
-                        }
-                        setDraggingGroup(null);
-                        setDragOverGroup(null);
-                      }}
-                      onDragEnd={() => {
-                        setDraggingGroup(null);
-                        setDragOverGroup(null);
-                      }}
-                    />
+                          const fromIdx = groupNames.indexOf(draggingGroup);
+                          if (fromIdx >= 0 && fromIdx !== groupIndex) {
+                            handleReorderGroups(moveArrayItem(groupNames, fromIdx, groupIndex));
+                          }
+                          setDraggingGroup(null);
+                          setDragOverGroup(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingGroup(null);
+                          setDragOverGroup(null);
+                        }}
+                      />
+                      {!batchMode && <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setEditingEntry({ entry: null, group: grp.name })}
+                        aria-label={`在「${grp.name}」新建条目`}
+                        title={`在「${grp.name}」新建条目`}
+                      >
+                        <Plus size={14} />
+                      </Button>}
+                    </div>
 
                     {isExpanded && (
                       <div className="space-y-2.5 pl-2">
                         {grp.items.map((item, idx) => {
-                          const canReorder = !isSearching && tab === "all" && grp.items.length > 1;
+                          const canReorder = canReorderGroups && grp.items.length > 1;
                           const isItemDragOver =
                             draggingItem?.group === grp.name &&
                             draggingItem.id !== item.id &&
@@ -786,6 +985,23 @@ export function VaultTool({ onBack }: VaultToolProps) {
                             >
                               <div className="flex items-start justify-between gap-3">
                                 <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                  {batchMode && (
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedIds.has(item.id)}
+                                      aria-label={`选择「${item.title}」`}
+                                      onChange={(event) => {
+                                        const checked = event.target.checked;
+                                        setSelectedIds((current) => {
+                                          const next = new Set(current);
+                                          if (checked) next.add(item.id);
+                                          else next.delete(item.id);
+                                          return next;
+                                        });
+                                      }}
+                                      className="mt-2 size-4 shrink-0 accent-blue-600"
+                                    />
+                                  )}
                                   {canReorder && (
                                     <ItemReorderControls
                                       index={idx}
@@ -826,13 +1042,18 @@ export function VaultTool({ onBack }: VaultToolProps) {
                                           {item.lockMode === "custom" ? "独立密码" : "全局加密"}
                                         </span>
                                       )}
-                                      {item.tags.map((tag) => (
+                                      {[...new Set(item.tags)].map((tag) => (
                                         <button
                                           key={tag}
                                           type="button"
-                                          onClick={() => setSearch(tag)}
+                                          onClick={() => setTagFilter((current) => current === tag ? "" : tag)}
+                                          aria-pressed={tagFilter === tag}
                                           title={`按标签「${tag}」筛选`}
-                                          className="px-1.5 py-0.5 rounded text-[10px] bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-900/30 dark:hover:text-blue-400 transition-colors"
+                                          className={`px-1.5 py-0.5 rounded text-[10px] transition-colors ${
+                                            tagFilter === tag
+                                              ? "bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300"
+                                              : "bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-900/30 dark:hover:text-blue-400"
+                                          }`}
                                         >
                                           #{tag}
                                         </button>
@@ -869,7 +1090,7 @@ export function VaultTool({ onBack }: VaultToolProps) {
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-1 shrink-0">
+                                {!batchMode && <div className="flex items-center gap-1 shrink-0">
                                   <button
                                     type="button"
                                     onClick={() => handleToggleFavorite(item)}
@@ -891,7 +1112,7 @@ export function VaultTool({ onBack }: VaultToolProps) {
                                         title="查看加密账密与隐私备注"
                                       >
                                         <Eye size={13} className="mr-1" />
-                                        查看密文
+                                        查看敏感信息
                                       </Button>
                                       <button
                                         type="button"
@@ -928,7 +1149,7 @@ export function VaultTool({ onBack }: VaultToolProps) {
                                   >
                                     <Trash2 size={15} />
                                   </button>
-                                </div>
+                                </div>}
                               </div>
                             </div>
                           );
@@ -942,6 +1163,27 @@ export function VaultTool({ onBack }: VaultToolProps) {
           )}
         </div>
       </div>
+
+      {editingEntry && (
+        <VaultEntryDialog
+          initial={editingEntry.entry}
+          initialGroup={editingEntry.group}
+          initialSecret={editingEntry.secret}
+          oldCustomPassword={editingEntry.oldCustomPassword}
+          groups={groups}
+          hasMasterPassword={status.hasMasterPassword}
+          globalUnlocked={status.unlocked}
+          authenticating={authModal !== null || customPrompt !== null}
+          onRequestGlobalUnlock={() =>
+            setAuthModal(status.hasMasterPassword ? "unlock" : "setup")
+          }
+          onUnlockExisting={() => {
+            if (editingEntry.entry) void unlockExistingForEdit(editingEntry.entry);
+          }}
+          onClose={() => setEditingEntry(null)}
+          onSave={handleSaveEntry}
+        />
+      )}
 
       {authModal && (
         <MasterPasswordModal
@@ -995,19 +1237,12 @@ export function VaultTool({ onBack }: VaultToolProps) {
         />
       )}
 
-      {editingEntry && (
-        <VaultEntryDialog
-          initial={editingEntry.entry}
-          initialSecret={editingEntry.secret}
-          oldCustomPassword={editingEntry.oldCustomPassword}
+      {batchMoveIds && (
+        <VaultBatchMoveDialog
+          count={batchMoveIds.length}
           groups={groups}
-          hasMasterPassword={status.hasMasterPassword}
-          globalUnlocked={status.unlocked}
-          onRequestGlobalUnlock={() =>
-            setAuthModal(status.hasMasterPassword ? "unlock" : "setup")
-          }
-          onClose={() => setEditingEntry(null)}
-          onSave={handleSaveEntry}
+          onClose={() => setBatchMoveIds(null)}
+          onMove={handleBatchMove}
         />
       )}
     </div>

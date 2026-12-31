@@ -802,6 +802,43 @@ pub async fn vault_reorder_entries(group: String, ordered_ids: Vec<String>) -> A
 
 #[tauri::command]
 #[specta::specta]
+pub async fn vault_move_entries(ids: Vec<String>, target_group: String) -> AppResult<u64> {
+    let target_group = target_group.trim();
+    if target_group.is_empty() {
+        return Err(AppError::from("请填写目标分组".to_string()));
+    }
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let ids = serde_json::to_string(&ids)
+        .map_err(|e| AppError::from(format!("读取批量分组选择失败: {}", e)))?;
+
+    // 固定移动清单和排序，再一次写入。已在目标组的条目保留原顺序。
+    let result = sqlx::query(
+        "WITH moving AS MATERIALIZED (
+            SELECT id, ROW_NUMBER() OVER (ORDER BY sort_order, created_at, id) AS position
+            FROM vault_entries
+            WHERE group_name <> ?1 AND id IN (SELECT value FROM json_each(?2))
+         ), destination AS MATERIALIZED (
+            SELECT COALESCE(MAX(sort_order), -1) AS last_position
+            FROM vault_entries WHERE group_name = ?1
+         )
+         UPDATE vault_entries AS entry
+         SET group_name = ?1, sort_order = destination.last_position + moving.position,
+             updated_at = ?3
+         FROM moving CROSS JOIN destination WHERE entry.id = moving.id",
+    )
+    .bind(target_group)
+    .bind(ids)
+    .bind(current_time())
+    .execute(pool())
+    .await
+    .map_err(|e| AppError::from(format!("批量移动分组失败: {}", e)))?;
+    Ok(result.rows_affected())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn vault_save_entry(input: VaultEntryInput) -> AppResult<VaultEntrySummary> {
     let title = input.title.trim().to_string();
     if title.is_empty() {
@@ -1129,7 +1166,7 @@ pub async fn vault_reveal_secret(
 }
 
 /// 在后端解密指定敏感字段并直写系统剪贴板（自动绕过剪贴板历史监控 + 可选定时清空）。
-/// `field` 支持: `"username"` | `"password"` | `"privateNote"` | `"extra:<index>"`。
+/// `field` 支持: `"username"` | `"password"` | `"privateNote"` | `"extra:<index>"` | `"all"`。
 #[tauri::command]
 #[specta::specta]
 pub async fn vault_copy_secret(
@@ -1139,6 +1176,7 @@ pub async fn vault_copy_secret(
 ) -> AppResult<u64> {
     let payload = decrypt_entry_secret(&id, custom_password).await?;
     let value = match field.as_str() {
+        "all" => format_all_secret_fields(&payload),
         "username" => payload.username,
         "password" => payload.password,
         "privateNote" => payload.private_note,
@@ -1162,6 +1200,32 @@ pub async fn vault_copy_secret(
     let (_, clear_secs) = load_settings().await?;
     super::clipboard::write_sensitive_to_clipboard(value, clear_secs).await?;
     Ok(clear_secs)
+}
+
+fn format_all_secret_fields(payload: &VaultSecretPayload) -> String {
+    let standard_fields = [
+        ("访问账号", payload.username.as_str()),
+        ("访问密码", payload.password.as_str()),
+        ("隐私备注", payload.private_note.as_str()),
+    ];
+    let mut lines = Vec::new();
+    for (label, value) in standard_fields {
+        if !value.is_empty() {
+            lines.push(format!("{label}：{value}"));
+        }
+    }
+    for (index, field) in payload.extra_fields.iter().enumerate() {
+        if field.value.is_empty() {
+            continue;
+        }
+        let label = field.label.trim();
+        if label.is_empty() {
+            lines.push(format!("扩展字段 #{}：{}", index + 1, field.value));
+        } else {
+            lines.push(format!("{label}：{}", field.value));
+        }
+    }
+    lines.join("\n")
 }
 
 /// 仅导出公开导航信息（不含任何账密与隐私备注）。
