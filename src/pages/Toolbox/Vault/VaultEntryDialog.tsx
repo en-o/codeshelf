@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   Eye,
   EyeOff,
@@ -27,10 +27,13 @@ interface VaultEntryDialogProps {
   initial?: VaultEntrySummary | null;
   initialSecret?: VaultSecretPayload | null;
   oldCustomPassword?: string;
+  initialGroup?: string;
   groups: string[];
   hasMasterPassword: boolean;
   globalUnlocked: boolean;
+  authenticating: boolean;
   onRequestGlobalUnlock: () => void;
+  onUnlockExisting: () => void;
   onClose: () => void;
   onSave: (input: VaultEntryInput) => Promise<void>;
 }
@@ -39,23 +42,25 @@ export function VaultEntryDialog({
   initial,
   initialSecret,
   oldCustomPassword,
+  initialGroup,
   groups,
   hasMasterPassword,
   globalUnlocked,
+  authenticating,
   onRequestGlobalUnlock,
+  onUnlockExisting,
   onClose,
   onSave,
 }: VaultEntryDialogProps) {
   const isEditing = !!initial;
   // 若编辑已有密文条目且外部未先解密传入 initialSecret，则默认只改公开区（避免误清空密文）
-  const [editSecretZone, setEditSecretZone] = useState<boolean>(
-    !isEditing || !initial?.hasSecret || initialSecret != null,
-  );
+  const editSecretZone = !initial?.hasSecret || initialSecret != null;
+  const groupsListId = useId();
 
   const [kind, setKind] = useState<VaultEntryKind>(initial?.kind ?? "bookmark");
   const [title, setTitle] = useState(initial?.title ?? "");
   const [url, setUrl] = useState(initial?.url ?? "");
-  const [group, setGroup] = useState(initial?.group || DEFAULT_SSH_GROUP);
+  const [group, setGroup] = useState(initial?.group || initialGroup || DEFAULT_SSH_GROUP);
   const [tagsText, setTagsText] = useState((initial?.tags ?? []).join(", "));
   const [note, setNote] = useState(initial?.note ?? "");
   const [isFavorite, setIsFavorite] = useState(initial?.isFavorite ?? false);
@@ -66,7 +71,8 @@ export function VaultEntryDialog({
   const [extraFields, setExtraFields] = useState<VaultExtraField[]>(
     initialSecret?.extraFields ?? [],
   );
-  const [showPassword, setShowPassword] = useState(false);
+  const [showSecretValues, setShowSecretValues] = useState(false);
+  const [showPrivateNote, setShowPrivateNote] = useState(false);
 
   const [lockMode, setLockMode] = useState<VaultLockMode>(
     initial?.lockMode && initial.lockMode !== "none" ? initial.lockMode : "global",
@@ -75,6 +81,26 @@ export function VaultEntryDialog({
   const [customPasswordConfirm, setCustomPasswordConfirm] = useState(oldCustomPassword ?? "");
   const [showCustomPw, setShowCustomPw] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!initialSecret) return;
+    setUsername(initialSecret.username);
+    setPassword(initialSecret.password);
+    setPrivateNote(initialSecret.privateNote);
+    setExtraFields(initialSecret.extraFields);
+    setCustomPassword(oldCustomPassword ?? "");
+    setCustomPasswordConfirm(oldCustomPassword ?? "");
+  }, [initialSecret, oldCustomPassword]);
+
+  useEffect(() => {
+    const mask = () => {
+      setShowSecretValues(false);
+      setShowPrivateNote(false);
+      setShowCustomPw(false);
+    };
+    window.addEventListener("blur", mask);
+    return () => window.removeEventListener("blur", mask);
+  }, []);
 
   const hasAnySecretInput =
     username.trim() !== "" ||
@@ -93,10 +119,7 @@ export function VaultEntryDialog({
       return;
     }
 
-    const tags = tagsText
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const tags = [...new Set(tagsText.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean))];
 
     if (editSecretZone && hasAnySecretInput) {
       if (lockMode === "global") {
@@ -149,13 +172,15 @@ export function VaultEntryDialog({
     setSaving(true);
     try {
       await onSave(input);
+    } catch {
+      // 保存失败已由调用方提示，保留当前输入。
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onClick={onClose} inert={authenticating}>
       <div
         className="modal-content max-w-2xl"
         onClick={(e) => e.stopPropagation()}
@@ -226,21 +251,24 @@ export function VaultEntryDialog({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                <label htmlFor={`${groupsListId}-input`} className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
                   分组
                 </label>
                 <input
-                  list="vault-group-suggestions"
+                  id={`${groupsListId}-input`}
+                  list={groupsListId}
                   value={group}
                   onChange={(e) => setGroup(e.target.value)}
                   placeholder={DEFAULT_SSH_GROUP}
+                  onFocus={(e) => e.currentTarget.select()}
                   className="w-full rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2 text-sm"
                 />
-                <datalist id="vault-group-suggestions">
+                <datalist id={groupsListId}>
                   {groups.map((g) => (
                     <option key={g} value={g} />
                   ))}
                 </datalist>
+                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">选择已有分组，或输入新名称并保存。</p>
               </div>
             </div>
 
@@ -296,27 +324,40 @@ export function VaultEntryDialog({
 
             {/* 加密敏感区 */}
             <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/40 dark:bg-amber-900/10 p-4 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Shield size={15} className="text-amber-600 dark:text-amber-400" />
                   <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">
                     加密账密与隐私备注
                   </span>
                 </div>
-                {isEditing && initial?.hasSecret && !editSecretZone && (
-                  <button
-                    type="button"
-                    onClick={() => setEditSecretZone(true)}
-                    className="text-xs text-blue-600 hover:underline"
-                  >
-                    覆盖重写敏感区
-                  </button>
+                {editSecretZone ? (
+                  <div className="flex flex-wrap gap-2">
+                    {!showSecretValues && (
+                      <Button type="button" size="sm" variant="secondary" onClick={() => setShowSecretValues(true)}>
+                        <Eye size={14} className="mr-1.5" /> 显示全部明文
+                      </Button>
+                    )}
+                    {(showSecretValues || showPrivateNote || showCustomPw) && (
+                      <Button type="button" size="sm" variant="secondary" onClick={() => {
+                        setShowSecretValues(false);
+                        setShowPrivateNote(false);
+                        setShowCustomPw(false);
+                      }}>
+                        <EyeOff size={14} className="mr-1.5" /> 一键脱敏
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <Button type="button" size="sm" variant="secondary" onClick={onUnlockExisting}>
+                    <Lock size={14} className="mr-1.5" /> 解锁并编辑敏感内容
+                  </Button>
                 )}
               </div>
 
               {!editSecretZone ? (
                 <p className="text-xs text-gray-500 dark:text-gray-400">
-                  当前仅修改公开字段，已加密的账密与隐私备注将原样保留。如需修改敏感内容，请先解锁查看后再编辑。
+                  直接保存可更新标题、分组等公开信息。解锁后可在这里编辑账密与隐私备注。
                 </p>
               ) : (
                 <>
@@ -326,6 +367,8 @@ export function VaultEntryDialog({
                         访问账号
                       </label>
                       <input
+                        type={showSecretValues ? "text" : "password"}
+                        autoComplete="off"
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
                         placeholder="admin / 邮箱 / 手机号"
@@ -337,28 +380,19 @@ export function VaultEntryDialog({
                         访问密码
                       </label>
                       <div className="flex items-center gap-1.5">
-                        <div className="relative flex-1">
+                        <div className="min-w-0 flex-1">
                           <input
-                            type={showPassword ? "text" : "password"}
+                            type={showSecretValues ? "text" : "password"}
+                            autoComplete="off"
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
                             placeholder="留空则不保存密码"
-                            className="w-full rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2 pr-8 text-sm font-mono"
+                            className="w-full rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2 text-sm font-mono"
                           />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword((v) => !v)}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-                          >
-                            {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                          </button>
                         </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            setPassword(generateStrongPassword(16));
-                            setShowPassword(true);
-                          }}
+                          onClick={() => setPassword(generateStrongPassword(16))}
                           className="p-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300"
                           title="生成 16 位随机强密码"
                         >
@@ -372,13 +406,23 @@ export function VaultEntryDialog({
                     <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
                       隐私备注（加密存储，例如支付密码、安全码、恢复码）
                     </label>
-                    <textarea
-                      rows={2}
-                      value={privateNote}
-                      onChange={(e) => setPrivateNote(e.target.value)}
-                      placeholder="例如：支付密码 654321 / 密保答案 / UKey PIN"
-                      className="w-full rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2 text-sm"
-                    />
+                    {showSecretValues || showPrivateNote ? (
+                      <textarea
+                        rows={2}
+                        value={privateNote}
+                        onChange={(e) => setPrivateNote(e.target.value)}
+                        placeholder="例如：支付密码、密保答案或恢复码"
+                        className="w-full rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2 text-sm"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setShowPrivateNote(true)}
+                        className="w-full rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2 text-left text-sm text-gray-500 hover:border-blue-400 dark:text-gray-400"
+                      >
+                        {privateNote ? "•••••••••••• · 点击显示并编辑" : "点击填写隐私备注"}
+                      </button>
+                    )}
                   </div>
 
                   {/* 扩展敏感字段 */}
@@ -412,7 +456,8 @@ export function VaultEntryDialog({
                           className="w-36 rounded-lg border border-gray-200 dark:border-gray-700 px-2.5 py-1.5 text-xs"
                         />
                         <input
-                          type={showPassword ? "text" : "password"}
+                          type={showSecretValues ? "text" : "password"}
+                          autoComplete="off"
                           value={field.value}
                           onChange={(e) =>
                             setExtraFields((prev) =>
@@ -422,7 +467,7 @@ export function VaultEntryDialog({
                             )
                           }
                           placeholder="敏感值"
-                          className="flex-1 rounded-lg border border-gray-200 dark:border-gray-700 px-2.5 py-1.5 text-xs font-mono"
+                          className="min-w-0 flex-1 rounded-lg border border-gray-200 dark:border-gray-700 px-2.5 py-1.5 text-xs font-mono"
                         />
                         <button
                           type="button"

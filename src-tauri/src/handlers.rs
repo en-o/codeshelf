@@ -290,6 +290,7 @@ pub fn make_builder() -> Builder<tauri::Wry> {
         toolbox::vault::vault_get_group_order,
         toolbox::vault::vault_reorder_groups,
         toolbox::vault::vault_reorder_entries,
+        toolbox::vault::vault_move_entries,
         toolbox::vault::vault_save_entry,
         toolbox::vault::vault_delete_entry,
         toolbox::vault::vault_toggle_favorite,

@@ -136,7 +136,7 @@ interface TunnelGroupHeaderProps {
   index: number;
   total: number;
   isDragOver?: boolean;
-  onToggle: () => void;
+  onToggle?: () => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onDragStart: () => void;
@@ -185,6 +185,8 @@ export function TunnelGroupHeader({
       <button
         type="button"
         onClick={onToggle}
+        disabled={!onToggle}
+        aria-expanded={expanded}
         className="flex items-center gap-2 flex-1 min-w-0 text-left"
       >
         {total > 1 && (
